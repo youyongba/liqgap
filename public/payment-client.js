@@ -39,11 +39,13 @@ function pendingOrder() {
   try { return JSON.parse(localStorage.getItem(PENDING_KEY) || 'null'); } catch (_) { return null; }
 }
 function savePending(order) { localStorage.setItem(PENDING_KEY, JSON.stringify(order)); }
+function clearPending() { localStorage.removeItem(PENDING_KEY); }
 function message(text) {
   const el = document.getElementById('payment-status');
   if (el) el.textContent = text;
 }
 function lock() {
+  localStorage.removeItem('liq_gap_x402_token');
   if (unlocked) {
     // Reload clears chart data already in memory. Server auth remains the security boundary.
     location.reload();
@@ -65,7 +67,7 @@ function grant(data, orderId) {
     }
   }
   if (data.token) localStorage.setItem('liq_gap_x402_token', data.token);
-  if (orderId && pendingOrder()?.id === orderId) localStorage.removeItem(PENDING_KEY);
+  if (orderId && pendingOrder()?.id === orderId) clearPending();
   if (!unlocked) {
     unlocked = true;
     document.body.classList.remove('payment-locked');
@@ -79,7 +81,7 @@ async function checkAccess() {
     const { data } = await api('/api/payment/status', {
       headers: token ? { Authorization: `Bearer ${token}` } : {}
     });
-    if (data.hasAccess) grant(data);
+    if (data.hasAccess) grant(data, data.orderId);
     else {
       localStorage.removeItem('liq_gap_x402_token');
       lock();
@@ -150,19 +152,30 @@ async function queryOrder() {
     const { data } = await api(`/api/payment/orders/${order.id}`, { headers: { 'X-Order-Key': order.key } });
     if (data.hasAccess) grant(data, order.id);
     else if (data.state === 'failed') {
-      localStorage.removeItem(PENDING_KEY);
-      message(data.error || '链上确认该支付未执行，可以重新选择套餐。');
+      clearPending();
+      message(data.error || '链上确认该支付未执行，可以重新选择套餐支付。');
     }
-    else if (data.state === 'revoked' || data.state === 'paid' || data.state === 'cancelled') {
-      localStorage.removeItem(PENDING_KEY);
-      message(data.state === 'revoked' ? '该订单权限已被撤销。' : data.state === 'cancelled' ? '订单已取消，可以重新选择套餐。' : '该订单权限已到期。');
+    else if (data.state === 'revoked' || data.state === 'deleted' || data.state === 'paid' || data.state === 'cancelled') {
+      clearPending();
+      message(data.state === 'revoked'
+        ? '该订单权限已被撤销，可以重新选择套餐支付。'
+        : data.state === 'deleted'
+          ? '该订单凭证已被删除，可以重新选择套餐支付。'
+          : data.state === 'cancelled'
+            ? '订单已取消，可以重新选择套餐支付。'
+            : '该订单权限已到期，可以重新选择套餐支付。');
     } else if (data.state === 'pending') {
       message(`订单 ${order.id}：${data.error || '支付授权已提交，正在核对链上到账；切回本页面可继续查询。'}`);
     } else {
       message('订单已保存，点击原套餐支付按钮可继续签名或提交。');
     }
   } catch (error) {
-    message(`订单查询暂未完成：${friendlyError(error)} 请勿重复支付。`);
+    if (error && error.status === 404) {
+      clearPending();
+      message('原订单已不存在或已被删除，可以重新选择套餐支付。');
+    } else {
+      message(`订单查询暂未完成：${friendlyError(error)} 请勿重复支付。`);
+    }
   } finally { polling = false; }
 }
 
@@ -172,9 +185,16 @@ async function cancelUnsubmittedOrder() {
   if (!order) { message('没有待处理订单。'); return; }
   try {
     await api(`/api/payment/orders/${order.id}`, { method: 'DELETE', headers: { 'X-Order-Key': order.key } });
-    localStorage.removeItem(PENDING_KEY);
+    clearPending();
     message('未提交的订单已取消，可以重新选择套餐或重新签名。已提交结算的订单不能通过此操作取消。');
-  } catch (error) { message(friendlyError(error)); }
+  } catch (error) {
+    if (error && error.status === 404) {
+      clearPending();
+      message('原订单已不存在，可以重新选择套餐支付。');
+    } else {
+      message(friendlyError(error));
+    }
+  }
 }
 
 async function pay(type, mobile) {
@@ -190,12 +210,33 @@ async function pay(type, mobile) {
       throw new Error('钱包支付需要 HTTPS 安全连接；手机请使用 HTTPS 域名访问，不能使用局域网 HTTP 地址。');
     }
     let order = pendingOrder();
-    if (order && order.type !== type) throw new Error('有未完成订单，请先查询原订单，避免重复付款。');
     if (order) {
-      const { data } = await api(`/api/payment/orders/${order.id}`, { headers: { 'X-Order-Key': order.key } });
-      if (data.hasAccess) { grant(data, order.id); return; }
-      if (data.state !== 'new') { await queryOrder(); return; }
-      if (order.signature) { await submitSignedOrder(order); return; }
+      let existing;
+      try {
+        ({ data: existing } = await api(`/api/payment/orders/${order.id}`, { headers: { 'X-Order-Key': order.key } }));
+      } catch (err) {
+        if (err && err.status === 404) {
+          clearPending();
+          order = null;
+        } else {
+          throw err;
+        }
+      }
+      if (order) {
+        if (existing.hasAccess) { grant(existing, order.id); return; }
+        if (['revoked', 'deleted', 'cancelled', 'failed', 'paid'].includes(existing.state)) {
+          clearPending();
+          order = null;
+        } else if (order.type !== type) {
+          throw new Error('有未完成订单，请先查询原订单，避免重复付款。');
+        } else if (existing.state !== 'new') {
+          await queryOrder();
+          return;
+        } else if (order.signature) {
+          await submitSignedOrder(order);
+          return;
+        }
+      }
     }
     message('正在连接钱包，请在手机钱包中批准连接，并返回此页面完成支付签名。');
     const provider = mobile ? await walletConnect() : window.ethereum;

@@ -68,8 +68,8 @@ function createStore(filename = process.env.PAYMENT_DB_PATH || path.join(process
   }
   const complete = db.transaction((id, txHash) => {
     const order = get(id);
-    if (!order || order.state !== 'pending') return order;
-    db.prepare("UPDATE orders SET state='paid',txHash=?,expiresAt=?,error=NULL WHERE id=?")
+    if (!order || order.state !== 'pending' || order.revokedAt) return order;
+    db.prepare("UPDATE orders SET state='paid',txHash=?,expiresAt=?,error=NULL WHERE id=? AND state='pending' AND revokedAt IS NULL")
       .run(txHash.toLowerCase(), Date.now() + order.duration, id);
     return get(id);
   });
@@ -88,7 +88,7 @@ function createStore(filename = process.env.PAYMENT_DB_PATH || path.join(process
   }
   const deleteCredential = db.transaction(id => {
     const changed = db.prepare(`UPDATE orders SET state='deleted',revokedAt=COALESCE(revokedAt,?)
-      WHERE id=? AND state NOT IN ('pending','deleted')`).run(Date.now(), id).changes;
+      WHERE id=? AND state!='deleted' AND (state!='pending' OR revokedAt IS NOT NULL)`).run(Date.now(), id).changes;
     if (!changed) return false;
     db.prepare('DELETE FROM whitelist_accounts WHERE orderId=?').run(id);
     db.prepare('DELETE FROM wallet_sessions WHERE orderId=?').run(id);
@@ -102,7 +102,7 @@ function createStore(filename = process.env.PAYMENT_DB_PATH || path.join(process
       WHERE state!='deleted' AND (type='whitelist' OR id IN (
         SELECT id FROM orders WHERE type!='whitelist' AND state!='deleted' ORDER BY createdAt DESC LIMIT 1000))
       ORDER BY createdAt DESC`).all(),
-    revoke: id => db.prepare("UPDATE orders SET revokedAt=? WHERE id=? AND state='paid'").run(Date.now(), id).changes,
+    revoke: id => db.prepare("UPDATE orders SET revokedAt=? WHERE id=? AND state IN ('paid','pending') AND revokedAt IS NULL").run(Date.now(), id).changes,
     cancel: id => db.prepare("UPDATE orders SET state='cancelled' WHERE id=? AND state='new'").run(id).changes,
     fail: (id, error) => db.prepare("UPDATE orders SET state='failed',error=? WHERE id=? AND state='pending'").run(error, id).changes,
     pending: (id, txHash, error) => db.prepare('UPDATE orders SET txHash=COALESCE(?,txHash),error=? WHERE id=?')

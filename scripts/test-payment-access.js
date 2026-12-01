@@ -200,19 +200,72 @@ async function main() {
     const expired = store.create('daily', config.plans.daily.amount, config.plans.daily.duration);
     store.reserve(expired.id, account.address, 'expired-nonce',
       { payload: { authorization: { nonce: '0x' + '22'.repeat(32), validBefore: '1' } } }, '0x100');
+    let getLogsCallsOnUnused = 0;
     const expiryService = createSettlementService(store, {
       settle: async () => { throw new Error('Expired unused authorization must not settle'); },
       fetchPayment: async (_url, options) => {
         const { method } = JSON.parse(options.body);
-        return { ok: true, json: async () => ({ result: method === 'eth_getLogs' ? [] :
+        if (method === 'eth_getLogs') {
+          getLogsCallsOnUnused++;
+          return { ok: false, status: 413, text: async () => 'eth_getLogs is limited to a 200 range' };
+        }
+        return { ok: true, json: async () => ({ result:
           method === 'eth_getBlockByNumber' ? { timestamp: '0x1000' } : '0x0' }) };
       }
     });
     expiryService.start(expired.id);
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(getLogsCallsOnUnused, 0);
     assert.equal(store.get(expired.id).state, 'failed');
     assert.equal(store.access(expired.token), undefined);
-    console.log('PASS: 已取消订单不会被并发验签激活，链上确认过期未执行订单可结束');
+
+    // Verify chunked eth_getLogs recovers an order >200 blocks behind latest without hitting HTTP 413.
+    const chunkedOrder = store.create('daily', config.plans.daily.amount, config.plans.daily.duration);
+    const chunkNonce = '0x' + '33'.repeat(32);
+    const chunkTx = '0x' + '44'.repeat(32);
+    store.reserve(chunkedOrder.id, account.address.toLowerCase(), 'chunked-nonce',
+      { payload: { authorization: { nonce: chunkNonce, validBefore: String(Math.floor(Date.now() / 1000) + 300) } } }, '0x100');
+    const topicAddr = addr => '0x' + addr.slice(2).toLowerCase().padStart(64, '0');
+    const chunkReceipt = { status: '0x1', logs: [
+      { address: config.asset, topics: [keccak256(toHex('AuthorizationUsed(address,bytes32)')),
+        topicAddr(account.address), chunkNonce], data: '0x' },
+      { address: config.asset, topics: [keccak256(toHex('Transfer(address,address,uint256)')),
+        topicAddr(account.address), topicAddr(config.payTo)], data: toHex(BigInt(config.plans.daily.amount)) }
+    ] };
+    const logRanges = [];
+    const chunkService = createSettlementService(store, {
+      settle: async () => { throw new Error('Should recover from chunked logs'); },
+      fetchPayment: async (_url, options) => {
+        const { method, params } = JSON.parse(options.body);
+        if (method === 'eth_call') return { ok: true, json: async () => ({ result: '0x1' }) };
+        if (method === 'eth_blockNumber') return { ok: true, json: async () => ({ result: '0x500' }) };
+        if (method === 'eth_getLogs') {
+          const span = BigInt(params[0].toBlock) - BigInt(params[0].fromBlock);
+          assert.ok(span <= 200n, `RPC 200-block limit exceeded: ${span}`);
+          logRanges.push([BigInt(params[0].fromBlock), BigInt(params[0].toBlock)]);
+          const hit = BigInt(params[0].fromBlock) <= 0x1e0n && BigInt(params[0].toBlock) >= 0x1e0n;
+          return { ok: true, json: async () => ({ result: hit ? [{ transactionHash: chunkTx }] : [] }) };
+        }
+        return { ok: true, json: async () => ({ result: chunkReceipt }) };
+      }
+    });
+    chunkService.start(chunkedOrder.id);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(logRanges.length >= 2);
+    assert.equal(store.get(chunkedOrder.id).state, 'paid');
+
+    // Admin revoking a pending order stops settlement and allows deleting it afterwards.
+    const stuckPending = store.create('daily', config.plans.daily.amount, config.plans.daily.duration);
+    store.reserve(stuckPending.id, account.address.toLowerCase(), 'stuck-pending-nonce',
+      { payload: { authorization: { nonce: '0x' + '55'.repeat(32), validBefore: String(Math.floor(Date.now() / 1000) + 300) } } }, '0x100');
+    assert.equal((await deleteCredential(stuckPending.id, secret)).status, 409);
+    assert.equal((await request('/api/payment/admin/revoke', { secret, token: stuckPending.id })).status, 200);
+    store.complete(stuckPending.id, '0x' + '66'.repeat(32));
+    assert.equal(store.get(stuckPending.id).state, 'pending');
+    assert.ok(store.get(stuckPending.id).revokedAt);
+    assert.equal((await deleteCredential(stuckPending.id, secret)).status, 200);
+    assert.equal((await request(`/api/payment/orders/${stuckPending.id}`, null, { 'X-Order-Key': stuckPending.key })).data.state, 'deleted');
+    console.log('PASS: 已取消/撤销订单不会被激活，RPC 200区块限制分段查询及过期未执行订单可结束');
     const token = paidOrder.token;
     const origin = { Origin: base };
     const recovery = '/api/payment/recovery';
@@ -252,6 +305,23 @@ async function main() {
     assert.equal((await reader.read()).done, true);
     assert.equal((await request('/api/private', null, secondDevice)).status, 401);
     assert.equal((await request('/api/private', null, { Authorization: `Bearer ${token}` })).status, 401);
+    // After admin revokes and deletes a paid order, the same wallet can immediately pay again.
+    const repayOrder = (await request('/api/payment/orders', { type: 'daily', disclaimerVersion })).data;
+    const repayHeaders = { 'X-Order-Key': repayOrder.key };
+    const repayChallenge = await request(`/api/payment/orders/${repayOrder.id}/pay`, {}, repayHeaders);
+    assert.equal(repayChallenge.status, 402);
+    const repayClient = new x402Client();
+    repayClient.setSpendControls({ maxAmountPerPayment: '$1' });
+    repayClient.register(config.network, new ExactEvmScheme(account));
+    const repayPayload = await repayClient.createPaymentPayload(repayChallenge.data);
+    const repaySubmitted = await request(`/api/payment/orders/${repayOrder.id}/pay`, {}, {
+      ...repayHeaders, 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(repayPayload)
+    });
+    assert.equal(repaySubmitted.status, 202);
+    store.complete(repayOrder.id, '0x' + '77'.repeat(32));
+    assert.equal((await request('/api/private', null, { Authorization: `Bearer ${store.get(repayOrder.id).token}` })).status, 200);
+    assert.equal((await deleteCredential(repayOrder.id, secret)).status, 200);
+    assert.equal((await request(`/api/payment/orders/${repayOrder.id}`, null, repayHeaders)).data.state, 'deleted');
     const admin = (await request('/api/payment/admin/grant', { secret: process.env.AUTO_TRADE_API_TOKEN })).data;
     assert.equal((await request('/api/payment/status', null, { Authorization: `Bearer ${admin.token}` })).data.hasAccess, true);
     store.close();

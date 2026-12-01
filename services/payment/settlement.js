@@ -18,6 +18,9 @@ function isPaymentReceipt(receipt, order) {
   return used && transfer;
 }
 
+const LOG_BLOCK_CHUNK = 180n;
+const MAX_LOG_CHUNKS = 20;
+
 function createSettlementService(store, { settle, fetchPayment }) {
   const running = new Set();
   const lastAttempt = new Map();
@@ -27,22 +30,69 @@ function createSettlementService(store, { settle, fetchPayment }) {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
       signal: AbortSignal.timeout(8000)
     });
-    if (!response.ok) throw new Error(`RPC HTTP ${response.status}`);
+    if (!response.ok) {
+      let detail = '';
+      try { detail = (await response.text()).slice(0, 160); } catch (_) { /* ignore */ }
+      throw new Error(detail ? `RPC HTTP ${response.status}: ${detail}` : `RPC HTTP ${response.status}`);
+    }
     const body = await response.json();
     if (body.error) throw new Error(body.error.message);
     return body.result;
   }
-  async function reconcile(order) {
+  async function readAuthorizationUsed(order, auth) {
+    const data = keccak256(toHex('authorizationState(address,bytes32)')).slice(0, 10) +
+      topicAddress(order.wallet).slice(2) + auth.nonce.slice(2);
+    const used = await rpc('eth_call', [{ to: config.asset, data }, 'latest']);
+    if (typeof used === 'string' && /^0x[0-9a-f]+$/i.test(used)) {
+      return BigInt(used) !== 0n;
+    }
+    return null;
+  }
+  async function findAuthorizationTxHash(order, auth) {
+    const topics = [USED, topicAddress(order.wallet), auth.nonce];
+    if (!order.fromBlock || !/^0x[0-9a-f]+$/i.test(order.fromBlock)) {
+      const logs = await rpc('eth_getLogs', [{
+        address: config.asset, fromBlock: order.fromBlock || 'latest', toBlock: 'latest', topics
+      }]);
+      return logs && logs[0] && logs[0].transactionHash;
+    }
+    const latestHex = await rpc('eth_blockNumber');
+    if (typeof latestHex !== 'string' || !/^0x[0-9a-f]+$/i.test(latestHex)) {
+      const logs = await rpc('eth_getLogs', [{
+        address: config.asset, fromBlock: order.fromBlock, toBlock: 'latest', topics
+      }]);
+      return logs && logs[0] && logs[0].transactionHash;
+    }
+    const start = BigInt(order.fromBlock);
+    const latest = BigInt(latestHex);
+    if (latest < start) return null;
+    // Public Base Sepolia RPC enforces a 200-block eth_getLogs window (HTTP 413 above that).
+    // Scan forward in <=180-block windows from reservation block; EIP-3009 validBefore is ~150 blocks.
+    let from = start;
+    for (let chunk = 0; from <= latest && chunk < MAX_LOG_CHUNKS; chunk++) {
+      const to = from + LOG_BLOCK_CHUNK - 1n < latest ? from + LOG_BLOCK_CHUNK - 1n : latest;
+      const logs = await rpc('eth_getLogs', [{
+        address: config.asset,
+        fromBlock: '0x' + from.toString(16),
+        toBlock: '0x' + to.toString(16),
+        topics
+      }]);
+      if (Array.isArray(logs) && logs[0] && logs[0].transactionHash) {
+        return logs[0].transactionHash;
+      }
+      from = to + 1n;
+    }
+    return null;
+  }
+  async function reconcile(order, knownAuthUsed) {
+    if (!order || order.state !== 'pending' || order.revokedAt) return true;
     let txHash = order.txHash;
     if (!txHash) {
       const auth = JSON.parse(order.payload).payload.authorization;
-      // USDC's nonce event proves this exact signed authorization was consumed.
-      // It also recovers settlement if the process died after broadcast but before saving the hash.
-      const logs = await rpc('eth_getLogs', [{
-        address: config.asset, fromBlock: order.fromBlock, toBlock: 'latest',
-        topics: [USED, topicAddress(order.wallet), auth.nonce]
-      }]);
-      txHash = logs[0] && logs[0].transactionHash;
+      // Avoid unnecessary eth_getLogs scans while the EIP-3009 nonce is still unused on-chain.
+      const used = knownAuthUsed !== undefined ? knownAuthUsed : await readAuthorizationUsed(order, auth);
+      if (used === false) return false;
+      txHash = await findAuthorizationTxHash(order, auth);
     }
     if (!txHash) return false;
     const receipt = await rpc('eth_getTransactionReceipt', [txHash]);
@@ -53,17 +103,19 @@ function createSettlementService(store, { settle, fetchPayment }) {
   async function run(id) {
     let order = store.get(id);
     try {
-      if (await reconcile(order)) return;
+      if (!order || order.state !== 'pending' || order.revokedAt) return;
       const payload = JSON.parse(order.payload);
       const auth = payload.payload.authorization;
+      const authUsed = order.txHash ? undefined : await readAuthorizationUsed(order, auth);
+      if (await reconcile(order, authUsed)) return;
+      order = store.get(id);
+      if (!order || order.state !== 'pending' || order.revokedAt) return;
       if (Date.now() / 1000 > Number(auth.validBefore) + 60) {
         const block = await rpc('eth_getBlockByNumber', ['latest', false]);
-        const data = keccak256(toHex('authorizationState(address,bytes32)')).slice(0, 10) +
-          topicAddress(order.wallet).slice(2) + auth.nonce.slice(2);
-        const used = await rpc('eth_call', [{ to: config.asset, data }, 'latest']);
+        const used = authUsed !== undefined && authUsed !== null ? authUsed : await readAuthorizationUsed(order, auth);
         // A timeout alone is not failure. Only expire after chain time passes the
         // validity window AND the contract confirms this nonce was never consumed.
-        if (Number(BigInt(block.timestamp)) > Number(auth.validBefore) + 60 && BigInt(used) === 0n) {
+        if (Number(BigInt(block.timestamp)) > Number(auth.validBefore) + 60 && used === false) {
           store.fail(id, '支付授权已过期，链上确认未执行；可以重新选择套餐');
           return;
         }
@@ -81,7 +133,10 @@ function createSettlementService(store, { settle, fetchPayment }) {
       store.pending(id, null, result.success ? '结算已提交，等待链上确认' :
         '尚未确认到账，请继续查询原订单；不要再次支付');
     } catch (err) {
-      store.pending(id, null, '网络或结算服务暂不可用，订单已保存；请继续查询，勿重复支付');
+      order = store.get(id);
+      if (order && order.state === 'pending' && !order.revokedAt) {
+        store.pending(id, null, '网络或结算服务暂不可用，订单已保存；请继续查询，勿重复支付');
+      }
       console.warn('[payment settlement]', id, err.message);
     } finally {
       running.delete(id);
@@ -93,7 +148,7 @@ function createSettlementService(store, { settle, fetchPayment }) {
     blockNumber: () => rpc('eth_blockNumber'),
     start(id) {
       const order = store.get(id);
-      if (!order || order.state !== 'pending' || running.has(id) ||
+      if (!order || order.state !== 'pending' || order.revokedAt || running.has(id) ||
           Date.now() - (lastAttempt.get(id) || 0) < 10000) return;
       running.add(id);
       void run(id);

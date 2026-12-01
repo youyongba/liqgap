@@ -123063,11 +123063,15 @@ ${t45.length}`);
   function savePending(order) {
     localStorage.setItem(PENDING_KEY, JSON.stringify(order));
   }
+  function clearPending() {
+    localStorage.removeItem(PENDING_KEY);
+  }
   function message(text) {
     const el = document.getElementById("payment-status");
     if (el) el.textContent = text;
   }
   function lock() {
+    localStorage.removeItem("liq_gap_x402_token");
     if (unlocked) {
       location.reload();
       return;
@@ -123088,7 +123092,7 @@ ${t45.length}`);
       }
     }
     if (data.token) localStorage.setItem("liq_gap_x402_token", data.token);
-    if (orderId && pendingOrder()?.id === orderId) localStorage.removeItem(PENDING_KEY);
+    if (orderId && pendingOrder()?.id === orderId) clearPending();
     if (!unlocked) {
       unlocked = true;
       document.body.classList.remove("payment-locked");
@@ -123102,7 +123106,7 @@ ${t45.length}`);
       const { data } = await api5("/api/payment/status", {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
-      if (data.hasAccess) grant(data);
+      if (data.hasAccess) grant(data, data.orderId);
       else {
         localStorage.removeItem("liq_gap_x402_token");
         lock();
@@ -123180,18 +123184,23 @@ ${t45.length}`);
       const { data } = await api5(`/api/payment/orders/${order.id}`, { headers: { "X-Order-Key": order.key } });
       if (data.hasAccess) grant(data, order.id);
       else if (data.state === "failed") {
-        localStorage.removeItem(PENDING_KEY);
-        message(data.error || "\u94FE\u4E0A\u786E\u8BA4\u8BE5\u652F\u4ED8\u672A\u6267\u884C\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u3002");
-      } else if (data.state === "revoked" || data.state === "paid" || data.state === "cancelled") {
-        localStorage.removeItem(PENDING_KEY);
-        message(data.state === "revoked" ? "\u8BE5\u8BA2\u5355\u6743\u9650\u5DF2\u88AB\u64A4\u9500\u3002" : data.state === "cancelled" ? "\u8BA2\u5355\u5DF2\u53D6\u6D88\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u3002" : "\u8BE5\u8BA2\u5355\u6743\u9650\u5DF2\u5230\u671F\u3002");
+        clearPending();
+        message(data.error || "\u94FE\u4E0A\u786E\u8BA4\u8BE5\u652F\u4ED8\u672A\u6267\u884C\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u652F\u4ED8\u3002");
+      } else if (data.state === "revoked" || data.state === "deleted" || data.state === "paid" || data.state === "cancelled") {
+        clearPending();
+        message(data.state === "revoked" ? "\u8BE5\u8BA2\u5355\u6743\u9650\u5DF2\u88AB\u64A4\u9500\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u652F\u4ED8\u3002" : data.state === "deleted" ? "\u8BE5\u8BA2\u5355\u51ED\u8BC1\u5DF2\u88AB\u5220\u9664\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u652F\u4ED8\u3002" : data.state === "cancelled" ? "\u8BA2\u5355\u5DF2\u53D6\u6D88\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u652F\u4ED8\u3002" : "\u8BE5\u8BA2\u5355\u6743\u9650\u5DF2\u5230\u671F\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u652F\u4ED8\u3002");
       } else if (data.state === "pending") {
         message(`\u8BA2\u5355 ${order.id}\uFF1A${data.error || "\u652F\u4ED8\u6388\u6743\u5DF2\u63D0\u4EA4\uFF0C\u6B63\u5728\u6838\u5BF9\u94FE\u4E0A\u5230\u8D26\uFF1B\u5207\u56DE\u672C\u9875\u9762\u53EF\u7EE7\u7EED\u67E5\u8BE2\u3002"}`);
       } else {
         message("\u8BA2\u5355\u5DF2\u4FDD\u5B58\uFF0C\u70B9\u51FB\u539F\u5957\u9910\u652F\u4ED8\u6309\u94AE\u53EF\u7EE7\u7EED\u7B7E\u540D\u6216\u63D0\u4EA4\u3002");
       }
     } catch (error62) {
-      message(`\u8BA2\u5355\u67E5\u8BE2\u6682\u672A\u5B8C\u6210\uFF1A${friendlyError(error62)} \u8BF7\u52FF\u91CD\u590D\u652F\u4ED8\u3002`);
+      if (error62 && error62.status === 404) {
+        clearPending();
+        message("\u539F\u8BA2\u5355\u5DF2\u4E0D\u5B58\u5728\u6216\u5DF2\u88AB\u5220\u9664\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u652F\u4ED8\u3002");
+      } else {
+        message(`\u8BA2\u5355\u67E5\u8BE2\u6682\u672A\u5B8C\u6210\uFF1A${friendlyError(error62)} \u8BF7\u52FF\u91CD\u590D\u652F\u4ED8\u3002`);
+      }
     } finally {
       polling = false;
     }
@@ -123205,10 +123214,15 @@ ${t45.length}`);
     }
     try {
       await api5(`/api/payment/orders/${order.id}`, { method: "DELETE", headers: { "X-Order-Key": order.key } });
-      localStorage.removeItem(PENDING_KEY);
+      clearPending();
       message("\u672A\u63D0\u4EA4\u7684\u8BA2\u5355\u5DF2\u53D6\u6D88\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u6216\u91CD\u65B0\u7B7E\u540D\u3002\u5DF2\u63D0\u4EA4\u7ED3\u7B97\u7684\u8BA2\u5355\u4E0D\u80FD\u901A\u8FC7\u6B64\u64CD\u4F5C\u53D6\u6D88\u3002");
     } catch (error62) {
-      message(friendlyError(error62));
+      if (error62 && error62.status === 404) {
+        clearPending();
+        message("\u539F\u8BA2\u5355\u5DF2\u4E0D\u5B58\u5728\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u652F\u4ED8\u3002");
+      } else {
+        message(friendlyError(error62));
+      }
     }
   }
   async function pay2(type, mobile) {
@@ -123226,20 +123240,35 @@ ${t45.length}`);
         throw new Error("\u94B1\u5305\u652F\u4ED8\u9700\u8981 HTTPS \u5B89\u5168\u8FDE\u63A5\uFF1B\u624B\u673A\u8BF7\u4F7F\u7528 HTTPS \u57DF\u540D\u8BBF\u95EE\uFF0C\u4E0D\u80FD\u4F7F\u7528\u5C40\u57DF\u7F51 HTTP \u5730\u5740\u3002");
       }
       let order = pendingOrder();
-      if (order && order.type !== type) throw new Error("\u6709\u672A\u5B8C\u6210\u8BA2\u5355\uFF0C\u8BF7\u5148\u67E5\u8BE2\u539F\u8BA2\u5355\uFF0C\u907F\u514D\u91CD\u590D\u4ED8\u6B3E\u3002");
       if (order) {
-        const { data } = await api5(`/api/payment/orders/${order.id}`, { headers: { "X-Order-Key": order.key } });
-        if (data.hasAccess) {
-          grant(data, order.id);
-          return;
+        let existing;
+        try {
+          ({ data: existing } = await api5(`/api/payment/orders/${order.id}`, { headers: { "X-Order-Key": order.key } }));
+        } catch (err) {
+          if (err && err.status === 404) {
+            clearPending();
+            order = null;
+          } else {
+            throw err;
+          }
         }
-        if (data.state !== "new") {
-          await queryOrder();
-          return;
-        }
-        if (order.signature) {
-          await submitSignedOrder(order);
-          return;
+        if (order) {
+          if (existing.hasAccess) {
+            grant(existing, order.id);
+            return;
+          }
+          if (["revoked", "deleted", "cancelled", "failed", "paid"].includes(existing.state)) {
+            clearPending();
+            order = null;
+          } else if (order.type !== type) {
+            throw new Error("\u6709\u672A\u5B8C\u6210\u8BA2\u5355\uFF0C\u8BF7\u5148\u67E5\u8BE2\u539F\u8BA2\u5355\uFF0C\u907F\u514D\u91CD\u590D\u4ED8\u6B3E\u3002");
+          } else if (existing.state !== "new") {
+            await queryOrder();
+            return;
+          } else if (order.signature) {
+            await submitSignedOrder(order);
+            return;
+          }
         }
       }
       message("\u6B63\u5728\u8FDE\u63A5\u94B1\u5305\uFF0C\u8BF7\u5728\u624B\u673A\u94B1\u5305\u4E2D\u6279\u51C6\u8FDE\u63A5\uFF0C\u5E76\u8FD4\u56DE\u6B64\u9875\u9762\u5B8C\u6210\u652F\u4ED8\u7B7E\u540D\u3002");

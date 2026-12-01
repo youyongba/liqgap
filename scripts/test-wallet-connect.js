@@ -42,6 +42,8 @@ function harness(overrides = {}) {
     window: { isSecureContext: true, crypto: { subtle: {} }, ethereum: provider },
     document: { getElementById: () => ({ checked: true }) },
     pendingOrder: () => null,
+    savePending: () => {},
+    clearPending: () => {},
     message: text => messages.push(text),
     // Stop before any actual order, signature, or payment is created.
     api: async () => { calls.push('order'); throw new Error('test-stop-before-payment'); }
@@ -184,3 +186,33 @@ test('HTTP 502 preserves saved signature and does not misclassify HTTP errors as
   const expiredHttp = Object.assign(new Error('支付授权签名已过期 (expired)'), { status: 400 });
   assert.equal(sandbox.friendlyError(expiredHttp), '支付授权签名已过期 (expired)');
 });
+
+for (const [label, response] of [
+  ['revoked', { data: { state: 'revoked', hasAccess: false } }],
+  ['deleted', { data: { state: 'deleted', hasAccess: false } }],
+  ['expired paid', { data: { state: 'paid', hasAccess: false } }],
+  ['missing (404)', Object.assign(new Error('订单不存在或凭证无效'), { status: 404 })]
+]) {
+  test(`admin ${label} order is auto-cleared so user can pay again even on another plan`, async () => {
+    const { sandbox, calls } = harness({ session: session() });
+    let stored = { id: 'old-order', key: 'old-key', type: 'daily', signature: 'old-sig' };
+    sandbox.pendingOrder = () => stored ? { ...stored } : null;
+    sandbox.clearPending = () => { stored = null; };
+    sandbox.api = async (url, options) => {
+      calls.push(`${options?.method || 'GET'} ${url}`);
+      if (url === '/api/payment/orders/old-order') {
+        if (response instanceof Error) throw response;
+        return response;
+      }
+      throw new Error('stop-at-new-order');
+    };
+    await sandbox.pay('monthly', false);
+    assert.equal(stored, null);
+    assert.deepEqual(calls, [
+      'GET /api/payment/orders/old-order',
+      'eth_requestAccounts',
+      'eth_chainId',
+      'POST /api/payment/orders'
+    ]);
+  });
+}

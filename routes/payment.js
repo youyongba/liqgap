@@ -211,7 +211,7 @@ function createPaymentRouter({ store = createStore(), verify = (p, r) => control
     const order = store.access(token);
     if (order) setAccess(req, res, { token, expiresAt: order.expiresAt });
     else res.clearCookie('liq_gap_token', { path: '/' });
-    res.json({ hasAccess: !!order, type: order && order.type, expiresAt: order && order.expiresAt });
+    res.json({ hasAccess: !!order, orderId: order && order.id, type: order && order.type, expiresAt: order && order.expiresAt });
   });
   router.post('/orders', (req, res) => {
     const type = req.body && req.body.type;
@@ -232,12 +232,13 @@ function createPaymentRouter({ store = createStore(), verify = (p, r) => control
     const order = store.get(req.order.id);
     const hasAccess = !!store.access(order.token);
     if (hasAccess) setAccess(req, res, order);
-    res.json({ success: hasAccess, state: order.revokedAt ? 'revoked' : order.state,
+    const state = order.state === 'deleted' ? 'deleted' : order.revokedAt ? 'revoked' : order.state;
+    res.json({ success: hasAccess, state,
       hasAccess, expiresAt: order.expiresAt, txHash: order.txHash,
       token: hasAccess ? order.token : undefined, error: order.error });
   }
   router.get('/orders/:id', requireOrder, (req, res) => {
-    if (req.order.state === 'pending') service.start(req.order.id);
+    if (req.order.state === 'pending' && !req.order.revokedAt) service.start(req.order.id);
     replyOrder(req, res);
   });
   router.delete('/orders/:id', requireOrder, (req, res) => {
@@ -246,8 +247,8 @@ function createPaymentRouter({ store = createStore(), verify = (p, r) => control
   });
   router.post('/orders/:id/pay', requireOrder, wrap(async (req, res) => {
     let order = req.order;
-    if (order.state !== 'new') {
-      if (order.state === 'pending') service.start(order.id);
+    if (order.state !== 'new' || order.revokedAt) {
+      if (order.state === 'pending' && !order.revokedAt) service.start(order.id);
       return replyOrder(req, res);
     }
     const required = config.requirements(order);

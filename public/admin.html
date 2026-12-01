@@ -160,7 +160,7 @@
             <td style="${isExpired ? 'color:#848E9C;' : 'color:#E0E3EB;'}">${expires}</td>
             <td>${statusHtml}</td>
             <td><div class="row-actions">
-              <button class="danger" ${active || (info.type === 'whitelist' && !info.revokedAt) ? '' : 'disabled'} onclick="revoke('${token}')">撤销权限</button>
+              <button class="danger" ${active || (info.type === 'whitelist' && !info.revokedAt) || (info.state === 'pending' && !info.revokedAt) ? '' : 'disabled'} onclick="revoke('${token}')">撤销权限</button>
             </div></td>
           `;
           const account = tr.querySelector('.account');
@@ -184,8 +184,8 @@
           const remove = document.createElement('button');
           remove.className = 'danger';
           remove.textContent = '删除';
-          remove.disabled = info.state === 'pending';
-          if (remove.disabled) remove.title = '订单正在核实到账，暂不能删除';
+          remove.disabled = info.state === 'pending' && !info.revokedAt;
+          if (remove.disabled) remove.title = '订单正在核实到账，请先撤销后再删除';
           remove.onclick = async () => {
             const label = info.username || info.wallet || token;
             if (!confirm(`确定删除「${label}」的这条凭证？\n使用此凭证的设备将立即失去访问权限。此操作不可恢复，支付流水会保留。`)) return;
