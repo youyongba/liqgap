@@ -27,7 +27,15 @@ async function main() {
   const app = express();
   app.use(express.json());
   const router = createPaymentRouter({ store,
-    verify: async payload => ({ isValid: payload.payload.signature !== 'invalid' }),
+    verify: async payload => {
+      if (payload.payload.signature === 'invalid') {
+        return { isValid: false, invalidReason: 'invalid_exact_evm_insufficient_balance' };
+      }
+      if (payload.payload.signature === 'expired') {
+        return { isValid: false, invalidReason: 'invalid_exact_evm_payload_authorization_valid_before' };
+      }
+      return { isValid: true };
+    },
     settlement: { blockNumber: async () => '0x100', start: () => { submitted++; } }
   });
   app.use('/api/payment', router);
@@ -123,7 +131,18 @@ async function main() {
       assert.equal((await request(url, {}, { ...headers, 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(wrong) })).status, 400);
       wrong.accepted.amount = plan.amount;
       wrong.payload.signature = 'invalid';
-      assert.equal((await request(url, {}, { ...headers, 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(wrong) })).status, 400);
+      const insufficientRes = await request(url, {}, { ...headers, 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(wrong) });
+      assert.equal(insufficientRes.status, 400);
+      assert.equal(insufficientRes.data.canResign, true);
+      assert.equal(insufficientRes.data.invalidReason, 'invalid_exact_evm_insufficient_balance');
+      assert.match(insufficientRes.data.error, /余额不足/);
+      wrong.payload.signature = 'expired';
+      const expiredRes = await request(url, {}, { ...headers, 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(wrong) });
+      assert.equal(expiredRes.status, 400);
+      assert.equal(expiredRes.data.canResign, true);
+      assert.equal(expiredRes.data.invalidReason, 'invalid_exact_evm_payload_authorization_valid_before');
+      assert.match(expiredRes.data.error, /已过期/);
+      assert.equal(store.get(order.id).state, 'new');
       const submittedOrder = await request(url, {}, { ...headers, 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(payload) });
       assert.equal(submittedOrder.status, 202);
       assert.equal((await deleteCredential(order.id, secret)).status, 409);

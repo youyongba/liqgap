@@ -123035,8 +123035,19 @@ ${t45.length}`);
     const timer = setTimeout(() => controller16.abort(), 3e4);
     try {
       const response = await nativeFetch(url2, { ...options, signal: controller16.signal });
-      const data = await response.json();
-      if (!response.ok && response.status !== 402) throw new Error(data.error || `HTTP ${response.status}`);
+      const text = await response.text();
+      let data = {};
+      try {
+        data = text ? JSON.parse(text) : {};
+      } catch (_8) {
+        data = {};
+      }
+      if (!response.ok && response.status !== 402) {
+        const error62 = new Error(data.error || (response.status >= 500 ? `\u670D\u52A1\u6682\u65F6\u4E0D\u53EF\u7528\uFF08HTTP ${response.status}\uFF09\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\uFF0C\u52FF\u91CD\u590D\u652F\u4ED8\u3002` : `HTTP ${response.status}`));
+        error62.status = response.status;
+        error62.data = data;
+        throw error62;
+      }
       return { response, data };
     } finally {
       clearTimeout(timer);
@@ -123152,6 +123163,7 @@ ${t45.length}`);
   }
   function friendlyError(error62) {
     const text = String(error62.shortMessage || error62.message || "");
+    if (error62.status) return text || "\u8BF7\u6C42\u672A\u5B8C\u6210\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
     if ([4001, "ACTION_REJECTED"].includes(error62.code) || /reject|denied|cancel/i.test(text)) {
       return "\u5DF2\u53D6\u6D88\u94B1\u5305\u64CD\u4F5C\uFF0C\u672A\u521B\u5EFA\u65B0\u7684\u652F\u4ED8\u6388\u6743\u3002";
     }
@@ -123238,7 +123250,24 @@ ${t45.length}`);
       const address = accounts[0];
       const chainId = Number(await provider.request({ method: "eth_chainId" }));
       if (chainId !== config2.chainId) {
-        await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x14a34" }] });
+        try {
+          await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x14a34" }] });
+        } catch (switchErr) {
+          if (switchErr?.code === 4902) {
+            await provider.request({
+              method: "wallet_addEthereumChain",
+              params: [{
+                chainId: "0x14a34",
+                chainName: "Base Sepolia",
+                nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+                rpcUrls: ["https://sepolia.base.org"],
+                blockExplorerUrls: ["https://sepolia.basescan.org"]
+              }]
+            });
+          } else {
+            throw switchErr;
+          }
+        }
         if (Number(await provider.request({ method: "eth_chainId" })) !== config2.chainId) throw new Error("\u8BF7\u5207\u6362\u5230 Base Sepolia \u6D4B\u8BD5\u7F51");
       }
       if (!order) {
@@ -123286,12 +123315,23 @@ ${t45.length}`);
   }
   async function submitSignedOrder(order) {
     message("\u6B63\u5728\u63D0\u4EA4\u539F\u8BA2\u5355\u7684\u652F\u4ED8\u6388\u6743\uFF0C\u8BF7\u52FF\u91CD\u590D\u7B7E\u540D\u6216\u8F6C\u8D26\u3002");
-    const { data } = await api5(`/api/payment/orders/${order.id}/pay`, { method: "POST", headers: {
-      "X-Order-Key": order.key,
-      "PAYMENT-SIGNATURE": order.signature
-    } });
-    if (data.hasAccess) grant(data, order.id);
-    else await queryOrder();
+    try {
+      const { data } = await api5(`/api/payment/orders/${order.id}/pay`, { method: "POST", headers: {
+        "X-Order-Key": order.key,
+        "PAYMENT-SIGNATURE": order.signature
+      } });
+      if (data.hasAccess) grant(data, order.id);
+      else await queryOrder();
+    } catch (error62) {
+      if (error62 && error62.status === 400 && error62.data && error62.data.canResign) {
+        const current = pendingOrder();
+        if (current && current.id === order.id && current.signature) {
+          delete current.signature;
+          savePending(current);
+        }
+      }
+      throw error62;
+    }
   }
   function render() {
     document.body.classList.add("payment-locked");

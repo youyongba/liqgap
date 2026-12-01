@@ -21,8 +21,17 @@ async function api(url, options = {}) {
   const timer = setTimeout(() => controller.abort(), 30000);
   try {
     const response = await nativeFetch(url, { ...options, signal: controller.signal });
-    const data = await response.json();
-    if (!response.ok && response.status !== 402) throw new Error(data.error || `HTTP ${response.status}`);
+    const text = await response.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch (_) { data = {}; }
+    if (!response.ok && response.status !== 402) {
+      const error = new Error(data.error || (response.status >= 500
+        ? `服务暂时不可用（HTTP ${response.status}），请稍后重试，勿重复支付。`
+        : `HTTP ${response.status}`));
+      error.status = response.status;
+      error.data = data;
+      throw error;
+    }
     return { response, data };
   } finally { clearTimeout(timer); }
 }
@@ -123,6 +132,7 @@ async function resetConnection() {
 }
 function friendlyError(error) {
   const text = String(error.shortMessage || error.message || '');
+  if (error.status) return text || '请求未完成，请稍后重试。';
   if ([4001, 'ACTION_REJECTED'].includes(error.code) || /reject|denied|cancel/i.test(text)) {
     return '已取消钱包操作，未创建新的支付授权。';
   }
@@ -195,7 +205,24 @@ async function pay(type, mobile) {
     const address = accounts[0];
     const chainId = Number(await provider.request({ method: 'eth_chainId' }));
     if (chainId !== config.chainId) {
-      await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x14a34' }] });
+      try {
+        await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x14a34' }] });
+      } catch (switchErr) {
+        if (switchErr?.code === 4902) {
+          await provider.request({
+            method: 'wallet_addEthereumChain',
+            params: [{
+              chainId: '0x14a34',
+              chainName: 'Base Sepolia',
+              nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+              rpcUrls: ['https://sepolia.base.org'],
+              blockExplorerUrls: ['https://sepolia.basescan.org']
+            }]
+          });
+        } else {
+          throw switchErr;
+        }
+      }
       if (Number(await provider.request({ method: 'eth_chainId' })) !== config.chainId) throw new Error('请切换到 Base Sepolia 测试网');
     }
     if (!order) {
@@ -238,11 +265,24 @@ async function pay(type, mobile) {
 
 async function submitSignedOrder(order) {
   message('正在提交原订单的支付授权，请勿重复签名或转账。');
-  const { data } = await api(`/api/payment/orders/${order.id}/pay`, { method: 'POST', headers: {
-    'X-Order-Key': order.key, 'PAYMENT-SIGNATURE': order.signature
-  } });
-  if (data.hasAccess) grant(data, order.id);
-  else await queryOrder();
+  try {
+    const { data } = await api(`/api/payment/orders/${order.id}/pay`, { method: 'POST', headers: {
+      'X-Order-Key': order.key, 'PAYMENT-SIGNATURE': order.signature
+    } });
+    if (data.hasAccess) grant(data, order.id);
+    else await queryOrder();
+  } catch (error) {
+    // Only clear the cached signature when the server explicitly rejected verification
+    // before reserving/settling the order; never clear on ambiguous network/5xx errors.
+    if (error && error.status === 400 && error.data && error.data.canResign) {
+      const current = pendingOrder();
+      if (current && current.id === order.id && current.signature) {
+        delete current.signature;
+        savePending(current);
+      }
+    }
+    throw error;
+  }
 }
 
 function render() {

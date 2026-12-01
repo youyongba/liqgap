@@ -24,15 +24,54 @@ const facilitator = new HTTPFacilitatorClient({
 });
 const facilitatorUrl = process.env.X402_FACILITATOR_URL || 'https://x402.org/facilitator';
 async function control(operation, paymentPayload, paymentRequirements) {
-  if (!dispatcher) return facilitator[operation](paymentPayload, paymentRequirements);
+  if (!dispatcher) {
+    try {
+      return await facilitator[operation](paymentPayload, paymentRequirements);
+    } catch (err) {
+      if (operation === 'verify' && err && err.name === 'VerifyError') {
+        return { isValid: false, invalidReason: err.invalidReason, invalidMessage: err.invalidMessage, payer: err.payer };
+      }
+      throw err;
+    }
+  }
   // SDK transport has no per-client dispatcher. Keep proxy routing scoped to payment calls.
   const response = await fetchPayment(`${facilitatorUrl.replace(/\/$/, '')}/${operation}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements }),
     signal: AbortSignal.timeout(facilitator.timeoutMs)
   });
+  const text = await response.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch (_) { body = null; }
+  if (operation === 'verify' && body && typeof body === 'object' && 'isValid' in body) return body;
   if (!response.ok) throw new Error(`Facilitator HTTP ${response.status}`);
-  return response.json();
+  return body;
+}
+
+function formatVerifyFailure(verification) {
+  const reason = String(verification?.invalidReason || '');
+  const detail = `${reason} ${String(verification?.invalidMessage || '')}`;
+  if (/insufficient_balance|insufficient_funds|exceeds balance/i.test(detail)) {
+    return '钱包 Base Sepolia 测试网 USDC 余额不足，请确认余额足够且为测试网 USDC 后重试。';
+  }
+  if (/valid_before|deadline_expired|expired/i.test(detail)) {
+    return '支付授权签名已过期（有效期 5 分钟），请重新点击支付按钮再次签名。';
+  }
+  if (/valid_after|too_early/i.test(detail)) {
+    return '设备系统时间与链上时间偏差较大，请校准系统时间后重新签名。';
+  }
+  if (/nonce_already_used|authorization is used/i.test(detail)) {
+    return '该支付授权已在链上使用，请先点击“查询已有订单”，或取消未提交订单后重试。';
+  }
+  if (/signature|signer/i.test(reason)) {
+    return '钱包签名验证未通过，请确认使用普通 EVM 账户（非不支持 EIP-3009 的合约钱包）且已切换到 Base Sepolia 测试网后重试。';
+  }
+  if (/eip3009_not_supported|token_name|token_version|network_mismatch/i.test(reason)) {
+    return '当前网络或代币合约不匹配，请确认钱包已切换到 Base Sepolia 测试网后重试。';
+  }
+  return reason
+    ? `支付签名验证未通过（${reason}），请检查余额、网络和钱包支持。`
+    : '支付签名验证未通过，请检查余额、网络和钱包支持。';
 }
 
 function createPaymentRouter({ store = createStore(), verify = (p, r) => control('verify', p, r),
@@ -231,11 +270,19 @@ function createPaymentRouter({ store = createStore(), verify = (p, r) => control
           String(auth.to).toLowerCase() !== required.payTo.toLowerCase() ||
           String(auth.value) !== required.amount) throw new Error();
     } catch (_) {
-      return res.status(400).json({ error: '支付签名或套餐不匹配' });
+      return res.status(400).json({ error: '支付签名或套餐不匹配', canResign: true });
     }
-    const verification = await verify(payload, required);
-    if (!verification.isValid) return res.status(400).json({ error: '支付签名验证未通过，请检查余额、网络和钱包支持' });
     const auth = payload.payload.authorization;
+    const verification = await verify(payload, required);
+    if (!verification || !verification.isValid) {
+      console.warn('[payment verify rejected]', order.id, verification?.invalidReason || 'unknown',
+        verification?.payer || auth.from, verification?.invalidMessage || '');
+      return res.status(400).json({
+        error: formatVerifyFailure(verification),
+        invalidReason: verification?.invalidReason || null,
+        canResign: true
+      });
+    }
     const block = await service.blockNumber();
     const paymentKey = `${config.network}:${auth.from.toLowerCase()}:${auth.nonce.toLowerCase()}`;
     try {

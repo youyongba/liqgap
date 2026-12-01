@@ -137,3 +137,50 @@ test('saved signature retries only the original order without reconnecting a wal
   await sandbox.pay('daily', true);
   assert.deepEqual(calls, ['/api/payment/orders/saved', '/api/payment/orders/saved/pay', 'query']);
 });
+
+test('HTTP 400 with canResign clears rejected signature so next pay can re-sign cleanly', async () => {
+  const { sandbox, calls, messages } = harness({ session: session() });
+  let stored = { id: 'saved', key: 'private', type: 'daily', signature: 'rejected-sig' };
+  sandbox.pendingOrder = () => stored ? { ...stored } : null;
+  sandbox.savePending = next => { stored = { ...next }; };
+  sandbox.api = async (url, options) => {
+    calls.push(`${options?.method || 'GET'} ${url}`);
+    if (options?.method === 'POST' && options.headers['PAYMENT-SIGNATURE']) {
+      throw Object.assign(new Error('钱包 Base Sepolia 测试网 USDC 余额不足'), {
+        status: 400,
+        data: { canResign: true, invalidReason: 'invalid_exact_evm_insufficient_balance' }
+      });
+    }
+    return { response: { status: 200 }, data: { state: 'new' } };
+  };
+  await sandbox.pay('daily', false);
+  assert.equal(stored.id, 'saved');
+  assert.equal(stored.signature, undefined);
+  assert.match(messages.at(-1), /余额不足/);
+  // Next attempt proceeds to wallet authorization instead of looping the rejected signature
+  sandbox.api = async (url, options) => {
+    calls.push(`${options?.method || 'GET'} ${url}`);
+    if (!options?.method) return { data: { state: 'new' } };
+    throw new Error('stop-at-challenge');
+  };
+  await sandbox.pay('daily', false);
+  assert.ok(calls.includes('eth_requestAccounts'));
+});
+
+test('HTTP 502 preserves saved signature and does not misclassify HTTP errors as wallet disconnects', async () => {
+  const { sandbox, messages } = harness();
+  let stored = { id: 'saved', key: 'private', type: 'daily', signature: 'keep-sig' };
+  sandbox.pendingOrder = () => ({ ...stored });
+  sandbox.savePending = next => { stored = { ...next }; };
+  sandbox.api = async (_url, options) => {
+    if (options?.method === 'POST') {
+      throw Object.assign(new Error('服务暂时不可用（HTTP 502），请稍后重试，勿重复支付。'), { status: 502, data: {} });
+    }
+    return { data: { state: 'new' } };
+  };
+  await sandbox.pay('daily', false);
+  assert.equal(stored.signature, 'keep-sig');
+  assert.match(messages.at(-1), /HTTP 502/);
+  const expiredHttp = Object.assign(new Error('支付授权签名已过期 (expired)'), { status: 400 });
+  assert.equal(sandbox.friendlyError(expiredHttp), '支付授权签名已过期 (expired)');
+});
