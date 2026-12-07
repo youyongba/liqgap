@@ -399,6 +399,29 @@
       .pane-body-split .split-chart + .split-chart {
         border-top: 1px solid var(--border);
       }
+      .cvd-delta-hud {
+        position: absolute;
+        top: 4px;
+        left: 6px;
+        z-index: 4;
+        pointer-events: none;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        max-width: calc(100% - 84px);
+        padding: 2px 6px;
+        border-radius: 4px;
+        background: rgba(11, 14, 20, 0.72);
+        font-size: 11px;
+        line-height: 1.3;
+        font-variant-numeric: tabular-nums;
+        color: var(--fg-1);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .cvd-delta-hud .delta-pos { color: #4ade80; font-weight: 600; }
+      .cvd-delta-hud .delta-neg { color: #f87171; font-weight: 600; }
       .pane-body-split .split-chart > div > canvas {
         max-width: 100%;
       }
@@ -878,19 +901,21 @@
                       title="CVD 口径：USD 报价额/名义价值 ⟷ Coin 币数(BTC)。对照 Coinglass 时选 USD。">CVD·USD</button>
               <button class="oi-unit-btn" id="cvd-reverse-toggle" type="button"
                       title="CVD 反向：将 CVD 的值反转（乘以 -1），方便对比背离。">CVD反向:关</button>
+              <button class="oi-unit-btn" id="cvd-delta-toggle" type="button"
+                      title="显示或隐藏每根 K 线的正 Delta（绿柱）与负 Delta（红柱）。">Delta:开</button>
               <button class="oi-unit-btn" id="oi-mode-toggle" type="button"
-                      title="OI 显示：K线 = 持仓量增减（绿=增仓/红=减仓，按币数·仓位量，价格无关，真实反映加减仓）；面积 = 持仓量规模曲线。">OI·K线</button>
+                      title="OI 显示：OI·K线 = 持仓量增减（绿=增仓/红=减仓，按币数·仓位量，价格无关）；OI·曲线 = 持仓量曲线。">OI·K线</button>
               <button class="oi-unit-btn" id="oi-scope-toggle" type="button"
                       title="OI 统计范围：合并 = USDT-M + USDC-M + 币本位 COIN-M 三类合约相加（对齐 Coinglass 币安口径）；单一 = 仅当前 USDT 合约。">OI合并</button>
               <button class="oi-unit-btn" id="oi-unit-toggle" type="button"
-                      title="OI 口径：USD 名义价值 ⟷ Coin 币数(BTC)。⚠️ 只作用于「面积」模式；K 线增减仓始终按币数(仓位量)判断，不受价格涨跌干扰。">OI·USD</button>
+                      title="OI 口径：USD 名义价值 ⟷ Coin 币数(BTC)。⚠️ 只作用于「曲线」模式；K 线增减仓始终按币数(仓位量)判断，不受价格涨跌干扰。">OI·USD</button>
               <button class="min-btn" type="button" data-min-target="sub-pane-cvd" title="最小化 / Minimize">⊟</button>
               <button class="fs-btn" type="button" data-fs-target="sub-pane-cvd" title="此图全屏 / Fullscreen (Esc 退出)">⛶</button>
             </div>
             <!-- 上下拆分：上 = 持仓量 OI（隐藏时间轴），下 = CVD（显示时间轴），时间轴联动 -->
             <div class="pane-body pane-body-split">
               <div class="split-chart" id="oi-pane"></div>
-              <div class="split-chart" id="cvd-pane"></div>
+              <div class="split-chart" id="cvd-pane"><div id="cvd-delta-hud" class="cvd-delta-hud" hidden></div></div>
             </div>
           </div>
           <div class="sub-pane" data-pane="ob" id="sub-pane-ob">

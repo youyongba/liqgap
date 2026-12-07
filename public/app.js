@@ -444,6 +444,18 @@
     if (abs >= 1) return `${sign}${abs.toFixed(2)}`;
     return `${sign}${abs.toFixed(4)}`;
   }
+  // 每根 K 线的正/负 Delta 柱状图（挂在独立 overlay 刻度上，既不挤压 CVD 累计曲线，
+  // 也不增加左轴宽度，保持与上方 OI 副图的时间轴像素级对齐）。
+  const cvdDeltaSeries = cvdChart.addHistogramSeries({
+    priceScaleId: 'delta',
+    base: 0,
+    priceFormat: { type: 'custom', formatter: _cvdCompact, minMove: 0.01 },
+    lastValueVisible: false,
+    priceLineVisible: false
+  });
+  cvdChart.priceScale('delta').applyOptions({
+    scaleMargins: { top: 0.2, bottom: 0.05 }
+  });
   const cvdSeries = cvdChart.addLineSeries({
     color: '#4ade80',
     lineWidth: 2,
@@ -469,17 +481,15 @@
     rightPriceScale: { borderColor: '#1f2837' },
     localization: lwLocalization
   });
-  // 半透明面积线，颜色与 CVD 区分（橙色），强调"持仓量"金额维度
-  const oiSeries = oiChart.addAreaSeries({
-    lineColor: '#fbbf24',
-    topColor: 'rgba(251, 191, 36, 0.35)',
-    bottomColor: 'rgba(251, 191, 36, 0.02)',
+  // 持仓量曲线：颜色与 CVD 区分（橙黄），与 OI K 线互相切换
+  const oiSeries = oiChart.addLineSeries({
+    color: '#fbbf24',
     lineWidth: 2,
     priceFormat: { type: 'volume' }
   });
   // 持仓量 K 线：用相邻周期合成 OHLC（open=上一周期 OI，close=本周期 OI）
   //   close ≥ open → 绿（增仓）；close < open → 红（减仓）
-  // 与面积图共用同一价格刻度（右轴），通过 visible 切换显示，默认显示 K 线。
+  // 与持仓量曲线共用同一价格刻度（右轴），通过 visible 切换显示，默认显示 K 线。
   const oiCandleSeries = oiChart.addCandlestickSeries({
     upColor: '#22c55e',
     downColor: '#ef4444',
@@ -489,7 +499,7 @@
     wickDownColor: '#ef4444',
     priceFormat: { type: 'volume' }
   });
-  oiSeries.applyOptions({ visible: false }); // 默认 K 线模式，面积图隐藏
+  oiSeries.applyOptions({ visible: false }); // 默认 K 线模式，持仓量曲线隐藏
 
   // 窗口尺寸变化重排 (Resize handlers) -------------------------------------
   function fitCharts() {
@@ -2929,7 +2939,7 @@
     { chart: mainChart,   series: candleSeries,  container: els.mainChart  },
     { chart: volumeChart, series: volumeSeries,  container: els.volumePane },
     { chart: cvdChart,    series: cvdSeries,     container: els.cvdPane    },
-    { chart: oiChart,     series: oiCandleSeries, container: els.oiPane    }
+    { chart: oiChart,     get series() { return _oiMode === 'candle' ? oiCandleSeries : oiSeries; }, container: els.oiPane }
   ];
   let _syncingCrosshair = false;
   // 跟踪鼠标"真实"是否 hover 在 chart 上。Lightweight Charts 在数据 update
@@ -3025,6 +3035,7 @@
         // if (heatmap && heatmap.setAnchor) heatmap.setAnchor(null);
         // if (liqHeatmap && liqHeatmap.setAnchor) liqHeatmap.setAnchor(null);
       }
+      if (typeof _renderCvdDeltaHud === 'function') _renderCvdDeltaHud(null);
     } finally {
       _syncingCrosshair = false;
     }
@@ -3072,6 +3083,7 @@
           // if (heatmap && heatmap.setAnchor) heatmap.setAnchor(ms);
           // if (liqHeatmap && liqHeatmap.setAnchor) liqHeatmap.setAnchor(ms);
         }
+        if (typeof _renderCvdDeltaHud === 'function') _renderCvdDeltaHud(time);
       } finally {
         _syncingCrosshair = false;
       }
@@ -4378,7 +4390,7 @@
   // 统计范围：true = 合并三类合约 (USDT-M + USDC-M + COIN-M)，对齐 Coinglass 币安口径
   //           false = 仅当前 USDT 合约（单一来源）
   let _oiAggregate = true;
-  // 显示模式：'candle' = 合成 K 线（绿增红减）；'area' = 面积曲线
+  // 显示模式：'candle' = OI K 线（绿增红减）；'line' = 持仓量曲线
   let _oiMode = 'candle';
   function oiAggregateParam() {
     return _oiAggregate ? '&aggregate=binance' : '';
@@ -4393,6 +4405,31 @@
   // 默认 USD，与持仓量 OI 口径保持一致、对齐 Coinglass 币安聚合口径
   let _cvdUnit = 'usd';
   let _cvdReverse = false;
+  let _cvdShowDelta = true;
+  const _cvdBarByTime = new Map(); // lwSec -> { cvd, delta }
+  let _cvdLatestBar = null;
+  const _cvdDeltaHud = document.getElementById('cvd-delta-hud');
+
+  function _renderCvdDeltaHud(timeSec) {
+    if (!_cvdDeltaHud) return;
+    const item = (timeSec != null && _cvdBarByTime.has(timeSec))
+      ? _cvdBarByTime.get(timeSec)
+      : _cvdLatestBar;
+    if (!item || !Number.isFinite(item.cvd) || !Number.isFinite(item.delta)) {
+      _cvdDeltaHud.hidden = true;
+      return;
+    }
+    const unitTag = _cvdUnit === 'usd' ? '$' : '';
+    const isPos = item.delta >= 0;
+    const fmtVal = v => `${v < 0 ? '-' : ''}${unitTag}${_cvdCompact(Math.abs(v))}`;
+    const deltaText = `${isPos ? '+' : '-'}${unitTag}${_cvdCompact(Math.abs(item.delta))}`;
+    const deltaLabel = isPos ? '正Δ' : '负Δ';
+    const deltaCls = isPos ? 'delta-pos' : 'delta-neg';
+    _cvdDeltaHud.innerHTML =
+      `<span>CVD ${fmtVal(item.cvd)}</span>`
+      + `<span class="${deltaCls}">${deltaLabel} ${deltaText}</span>`;
+    _cvdDeltaHud.hidden = false;
+  }
 
   // 取单条 OI 样本在当前口径下的数值；互为缺失时用 close 价互算兜底。
   function _oiSampleValue(sample, close) {
@@ -4492,7 +4529,7 @@
     syncSubChartsToMain();
   }
 
-  // 按当前显示模式切换面积 / K 线两条 series 的可见性
+  // 按当前显示模式切换持仓量曲线 / OI K 线两条 series 的可见性
   function _applyOiMode() {
     const candle = _oiMode === 'candle';
     if (oiCandleSeries) oiCandleSeries.applyOptions({ visible: candle });
@@ -4506,8 +4543,8 @@
     if (btn) {
       btn.textContent = _oiUnit === 'coin' ? 'OI·Coin' : 'OI·USD';
       btn.title = _oiUnit === 'coin'
-        ? '当前：Coin 币数(BTC)。点击切回 USD 名义价值。⚠️ 此口径只作用于「面积」模式；K 线增减仓始终按币数(仓位量)判断。'
-        : '当前：USD 名义价值。点击切到 Coin 币数(BTC)。⚠️ 此口径只作用于「面积」模式；K 线增减仓始终按币数(仓位量)判断。';
+        ? '当前：Coin 币数(BTC)。点击切回 USD 名义价值。⚠️ 此口径只作用于「曲线」模式；K 线增减仓始终按币数(仓位量)判断。'
+        : '当前：USD 名义价值。点击切到 Coin 币数(BTC)。⚠️ 此口径只作用于「曲线」模式；K 线增减仓始终按币数(仓位量)判断。';
     }
     const title = document.getElementById('oi-title');
     if (title) {
@@ -4573,6 +4610,7 @@
       // 切回单一：丢弃合并缓存，立即用主图 K 线重绘
       _lastCvdMerged = null;
       _seriesPrev.delete(cvdSeries);
+      _seriesPrev.delete(cvdDeltaSeries);
       refreshCvdDisplay(lastCandles);
       return;
     }
@@ -4585,6 +4623,7 @@
         // 现货无合并意义，回退单一
         _lastCvdMerged = null;
         _seriesPrev.delete(cvdSeries);
+        _seriesPrev.delete(cvdDeltaSeries);
         refreshCvdDisplay(lastCandles);
         return;
       }
@@ -4593,11 +4632,13 @@
       );
       _lastCvdMerged = (resp && resp.supported && Array.isArray(resp.data)) ? resp.data : null;
       _seriesPrev.delete(cvdSeries);
+      _seriesPrev.delete(cvdDeltaSeries);
       refreshCvdDisplay(lastCandles);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn('[cvd-scope] refetch failed:', err.message);
       _seriesPrev.delete(cvdSeries);
+      _seriesPrev.delete(cvdDeltaSeries);
       refreshCvdDisplay(lastCandles);
     }
   }
@@ -4621,6 +4662,7 @@
     }
     refreshSubTitles();
     _seriesPrev.delete(cvdSeries);
+    _seriesPrev.delete(cvdDeltaSeries);
     refreshCvdDisplay(lastCandles);
   }
 
@@ -4639,6 +4681,7 @@
       btn.textContent = _cvdReverse ? 'CVD反向:开' : 'CVD反向:关';
     }
     _seriesPrev.delete(cvdSeries);
+    _seriesPrev.delete(cvdDeltaSeries);
     refreshCvdDisplay(lastCandles);
   }
 
@@ -4649,15 +4692,32 @@
     }
   }
 
-  // OI 显示模式切换 (K 线 ⟷ 面积)：纯前端，切 series 可见性即可，无需重新请求
+  // CVD 正/负 Delta 柱状图显示切换
+  function setCvdShowDelta(show) {
+    _cvdShowDelta = !!show;
+    const btn = document.getElementById('cvd-delta-toggle');
+    if (btn) {
+      btn.textContent = _cvdShowDelta ? 'Delta:开' : 'Delta:关';
+    }
+    if (cvdDeltaSeries) cvdDeltaSeries.applyOptions({ visible: _cvdShowDelta });
+  }
+
+  {
+    const cvdDeltaBtn = document.getElementById('cvd-delta-toggle');
+    if (cvdDeltaBtn) {
+      cvdDeltaBtn.addEventListener('click', () => setCvdShowDelta(!_cvdShowDelta));
+    }
+  }
+
+  // OI 显示模式切换 (OI K 线 ⟷ 持仓量曲线)：纯前端，切 series 可见性即可，无需重新请求
   function setOiMode(mode) {
-    _oiMode = mode === 'area' ? 'area' : 'candle';
+    _oiMode = (mode === 'line' || mode === 'area') ? 'line' : 'candle';
     const btn = document.getElementById('oi-mode-toggle');
     if (btn) {
-      btn.textContent = _oiMode === 'candle' ? 'OI·K线' : 'OI·面积';
+      btn.textContent = _oiMode === 'candle' ? 'OI·K线' : 'OI·曲线';
       btn.title = _oiMode === 'candle'
-        ? '当前：持仓量增减 K 线（绿=增仓 / 红=减仓，按币数·仓位量，价格无关）。点击切到面积曲线。'
-        : '当前：持仓量规模面积曲线（按上方 USD/Coin 口径）。点击切回增减 K 线。';
+        ? '当前：OI K线（绿=增仓 / 红=减仓，按币数·仓位量，价格无关）。点击切到持仓量曲线。'
+        : '当前：持仓量曲线（按上方 OI·USD / OI·Coin 口径）。点击切回 OI K线。';
     }
     // 切模式后要给新激活的 series 灌数据（另一条是空的），用缓存重绘
     if (_lastOiResp) renderOpenInterest(_lastOiResp, lastCandles);
@@ -4667,7 +4727,7 @@
   {
     const oiModeBtn = document.getElementById('oi-mode-toggle');
     if (oiModeBtn) {
-      oiModeBtn.addEventListener('click', () => setOiMode(_oiMode === 'candle' ? 'area' : 'candle'));
+      oiModeBtn.addEventListener('click', () => setOiMode(_oiMode === 'candle' ? 'line' : 'candle'));
     }
   }
 
@@ -4689,9 +4749,32 @@
     hideChartLoading(els.cvdPane);
   }
 
-  // 用后端返回的每根 delta 累加成 CVD 曲线；口径随 _cvdUnit 取 delta 或 deltaUsd
+  function _deltaBarColor(delta) {
+    return delta >= 0 ? 'rgba(34, 197, 94, 0.55)' : 'rgba(239, 68, 68, 0.55)';
+  }
+
+  function _applyCvdSeries(points, deltaPoints) {
+    _cvdBarByTime.clear();
+    for (let i = 0; i < points.length; i += 1) {
+      const p = points[i];
+      const d = deltaPoints[i];
+      _cvdBarByTime.set(p.time, { cvd: p.value, delta: d ? d.value : 0 });
+    }
+    _cvdLatestBar = points.length
+      ? { cvd: points[points.length - 1].value, delta: deltaPoints[deltaPoints.length - 1].value }
+      : null;
+    _smartUpdateSeries(cvdDeltaSeries, deltaPoints);
+    if (cvdDeltaSeries) cvdDeltaSeries.applyOptions({ visible: _cvdShowDelta });
+    _smartUpdateSeries(cvdSeries, points);
+    _renderCvdDeltaHud(null);
+    // CVD 副图永远跟随主图，避免自己 fitContent 反过来影响主图视图
+    syncSubChartsToMain();
+  }
+
+  // 用后端返回的每根 delta 累加成 CVD 曲线，并输出正/负 Delta 柱状图；口径随 _cvdUnit 取 delta 或 deltaUsd
   function renderCvdMerged(series) {
     const points = [];
+    const deltaPoints = [];
     let cum = 0;
     let lastTs = -Infinity;
     for (const d of series || []) {
@@ -4702,17 +4785,20 @@
       const ts = toLwSeconds(d.openTime);
       if (ts > lastTs) {
         points.push({ time: ts, value: cum });
+        deltaPoints.push({ time: ts, value: delta, color: _deltaBarColor(delta) });
         lastTs = ts;
       } else if (points.length) {
         points[points.length - 1].value = cum;
+        deltaPoints[deltaPoints.length - 1].value = delta;
+        deltaPoints[deltaPoints.length - 1].color = _deltaBarColor(delta);
       }
     }
-    _smartUpdateSeries(cvdSeries, points);
-    syncSubChartsToMain();
+    _applyCvdSeries(points, deltaPoints);
   }
 
   function renderCvdFromCandles(candles) {
     const points = [];
+    const deltaPoints = [];
     let cum = 0;
     let lastTs = -Infinity;
     for (const c of candles || []) {
@@ -4733,14 +4819,15 @@
       const ts = toLwSeconds(c.openTime);
       if (ts > lastTs) {
         points.push({ time: ts, value: cum });
+        deltaPoints.push({ time: ts, value: delta, color: _deltaBarColor(delta) });
         lastTs = ts;
       } else if (points.length) {
         points[points.length - 1].value = cum;
+        deltaPoints[deltaPoints.length - 1].value = delta;
+        deltaPoints[deltaPoints.length - 1].color = _deltaBarColor(delta);
       }
     }
-    _smartUpdateSeries(cvdSeries, points);
-    // CVD 副图永远跟随主图，避免自己 fitContent 反过来影响主图视图
-    syncSubChartsToMain();
+    _applyCvdSeries(points, deltaPoints);
   }
 
   /**
@@ -5562,6 +5649,11 @@
     _smartUpdateSeries(vwapSeries, []);
     _smartUpdateSeries(volumeSeries, []);
     _smartUpdateSeries(volumeMASeries, []);
+    _smartUpdateSeries(cvdSeries, []);
+    _smartUpdateSeries(cvdDeltaSeries, []);
+    _cvdBarByTime.clear();
+    _cvdLatestBar = null;
+    if (_cvdDeltaHud) _cvdDeltaHud.hidden = true;
     if (candleSeries) candleSeries.setMarkers([]);
   }
 
