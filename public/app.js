@@ -4386,7 +4386,6 @@
   //   'coin' → sumOpenInterest（币数 BTC，纯仓位量，不含价格因素）
   // 互为缺失时用 close 价互算兜底。
   let _lastOiResp = null;
-  let _oiUnit = 'usd'; // 'usd' | 'coin'
   // 统计范围：true = 合并三类合约 (USDT-M + USDC-M + COIN-M)，对齐 Coinglass 币安口径
   //           false = 仅当前 USDT 合约（单一来源）
   let _oiAggregate = true;
@@ -4431,25 +4430,8 @@
     _cvdDeltaHud.hidden = false;
   }
 
-  // 取单条 OI 样本在当前口径下的数值；互为缺失时用 close 价互算兜底。
-  function _oiSampleValue(sample, close) {
-    const usd = Number(sample.openInterestValue);
-    const coin = Number(sample.openInterest);
-    if (_oiUnit === 'coin') {
-      if (Number.isFinite(coin) && coin > 0) return coin;
-      if (Number.isFinite(usd) && usd > 0 && Number.isFinite(close) && close > 0) return usd / close;
-      return NaN;
-    }
-    // 默认 USD 名义价值
-    if (Number.isFinite(usd) && usd > 0) return usd;
-    if (Number.isFinite(coin) && coin > 0 && Number.isFinite(close) && close > 0) return coin * close;
-    return NaN;
-  }
-
   // 取单条 OI 样本的「币数 / 仓位量」（合约数，价格无关）。
-  // ⚠️ K 线"增仓/减仓"必须用这个，而不是 USD 名义价值：
-  //    USD 名义 = 币数 × 价格，价格大跌时即使空头在加仓(币数↑)，USD 名义也可能↓，
-  //    会把"增仓"画成红色"减仓" —— 这正是用户反馈的问题根源。
+  // OI K 线与 OI 曲线共用此口径，不受价格涨跌干扰。
   function _oiCoinValue(sample, close) {
     const coin = Number(sample.openInterest);
     if (Number.isFinite(coin) && coin > 0) return coin;
@@ -4475,8 +4457,7 @@
       _smartUpdateSeries(oiCandleSeries, []);
       return;
     }
-    const points = [];      // 面积曲线：按 _oiUnit 口径（USD 名义 / 币数）
-    const coinPoints = [];  // K 线专用：始终币数(仓位量)，价格无关 → 增减仓判断才正确
+    const coinPoints = [];  // OI K 线与 OI 曲线共用：始终按币数(仓位量)，价格无关 → 走势与增减仓完全一致
     let oiIdx = 0;
     let lastSample = null;
     for (let i = 0; i < cands.length; i += 1) {
@@ -4493,15 +4474,13 @@
       if (lastSample) {
         const cl = Number(c.close);
         const t = toLwSeconds(c.openTime);
-        const v = _oiSampleValue(lastSample, cl);
-        if (Number.isFinite(v) && v > 0) points.push({ time: t, value: v });
         const coinV = _oiCoinValue(lastSample, cl);
         if (Number.isFinite(coinV) && coinV > 0) coinPoints.push({ time: t, value: coinV });
       }
     }
     // 合成 K 线：open = 上一周期持仓量，close = 本周期持仓量；用「币数(仓位量)」，
     // 故 close ≥ open = 绿（真·增仓），close < open = 红（真·减仓），不受价格涨跌干扰。
-    // （之前用 USD 名义价值，价格大跌时会把"空头加仓"误画成"减仓"。）
+    // OI 曲线与 OI K 线使用同一组 coinPoints（即每根 OI K 线的 close 值）。
     const candlePoints = [];
     for (let i = 0; i < coinPoints.length; i += 1) {
       const close = coinPoints[i].value;
@@ -4514,14 +4493,11 @@
         close
       });
     }
-    // 只给当前模式的 series 灌数据，另一条清空。
-    // 原因：K 线用币数(可能 ~9万 BTC)，面积可能用 USD(~90亿)，量级差极大。
-    // 两条都在右轴上，若同时有数据会互相污染自动缩放（把 K 线压成贴边直线）。
     if (_oiMode === 'candle') {
       _smartUpdateSeries(oiCandleSeries, candlePoints);
       _smartUpdateSeries(oiSeries, []);
     } else {
-      _smartUpdateSeries(oiSeries, points);
+      _smartUpdateSeries(oiSeries, coinPoints);
       _smartUpdateSeries(oiCandleSeries, []);
     }
     _applyOiMode();
@@ -4534,34 +4510,6 @@
     const candle = _oiMode === 'candle';
     if (oiCandleSeries) oiCandleSeries.applyOptions({ visible: candle });
     if (oiSeries) oiSeries.applyOptions({ visible: !candle });
-  }
-
-  // OI 口径切换 (USD ⟷ Coin)：更新状态、按钮文案、标题，并用缓存数据立即重绘
-  function setOiUnit(unit) {
-    _oiUnit = unit === 'coin' ? 'coin' : 'usd';
-    const btn = document.getElementById('oi-unit-toggle');
-    if (btn) {
-      btn.textContent = _oiUnit === 'coin' ? 'OI·Coin' : 'OI·USD';
-      btn.title = _oiUnit === 'coin'
-        ? '当前：Coin 币数(BTC)。点击切回 USD 名义价值。⚠️ 此口径只作用于「曲线」模式；K 线增减仓始终按币数(仓位量)判断。'
-        : '当前：USD 名义价值。点击切到 Coin 币数(BTC)。⚠️ 此口径只作用于「曲线」模式；K 线增减仓始终按币数(仓位量)判断。';
-    }
-    const title = document.getElementById('oi-title');
-    if (title) {
-      title.textContent = _oiUnit === 'coin'
-        ? '持仓量 / Open Interest · 币数 BTC（仅合约）'
-        : '持仓量 / Open Interest · USD 价值（仅合约）';
-    }
-    if (_lastOiResp) renderOpenInterest(_lastOiResp, lastCandles);
-  }
-
-  {
-    const oiUnitBtn = document.getElementById('oi-unit-toggle');
-    if (oiUnitBtn) {
-      oiUnitBtn.addEventListener('click', () => {
-        setOiUnit(_oiUnit === 'usd' ? 'coin' : 'usd');
-      });
-    }
   }
 
   // OI 范围切换 (合并三类合约 ⟷ 单一 USDT)：需要重新请求后端
@@ -4717,7 +4665,7 @@
       btn.textContent = _oiMode === 'candle' ? 'OI·K线' : 'OI·曲线';
       btn.title = _oiMode === 'candle'
         ? '当前：OI K线（绿=增仓 / 红=减仓，按币数·仓位量，价格无关）。点击切到持仓量曲线。'
-        : '当前：持仓量曲线（按上方 OI·USD / OI·Coin 口径）。点击切回 OI K线。';
+        : '当前：持仓量曲线（与 OI K线同源，按币数·仓位量，价格无关）。点击切回 OI K线。';
     }
     // 切模式后要给新激活的 series 灌数据（另一条是空的），用缓存重绘
     if (_lastOiResp) renderOpenInterest(_lastOiResp, lastCandles);
