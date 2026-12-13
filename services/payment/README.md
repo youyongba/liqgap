@@ -2,9 +2,10 @@
 
 ## 当前配置
 
-- 网络：Base Sepolia（84532），测试 USDC。不会自动切换主网。
+- 网络：Base 主网（8453），真实 USDC（`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`，EIP-712 `name: "USD Coin"`、`version: "2"`）。
+- 收款地址：`0x5c8E2fd639AaBa1DdB76504fC33A608528c6f975`（可通过 `PAYMENT_PAY_TO` 覆盖，且需在自托管 Facilitator 白名单内）。
 - 套餐：`daily` = 1 USDC / 24 小时；`weekly` = 5 USDC / 7 天；`monthly` = 15 USDC / 30 天。
-- 采用 x402 v2 `exact` / EIP-3009：钱包授权签名 → facilitator 验证/结算 → RPC 核对成功回执、USDC Transfer 和 AuthorizationUsed → SQLite 签发权限。
+- 采用 x402 `exact` / EIP-3009：浏览器端钱包签名 → 后端适配自托管 `@x402-sovereign/core`（x402 v1）验证与结算 → RPC 核对成功回执、USDC Transfer 和 AuthorizationUsed → SQLite 签发权限。
 - 本模块不保证任意智能合约钱包都支持 EIP-3009；需钱包与 facilitator 同时支持。不能因为钱包连接成功就跳过结算验证。
 
 ## 文件
@@ -22,7 +23,7 @@
 2. 在服务器配置 `AUTO_TRADE_API_TOKEN` 作为管理员密码。缺失时管理员接口拒绝访问，没有 `admin123` 默认密码。
 3. 可选 `WALLETCONNECT_PROJECT_ID`，默认沿用原项目 ID。在 Reown 控制台核对项目是否有效、正式 HTTPS 域名是否被允许。手机外部浏览器必须用 HTTPS，局域网 HTTP 不是安全上下文；也可使用钱包内置浏览器。
 4. 可选 `PAYMENT_DB_PATH`，默认 `process.cwd()/data/payments.sqlite`。生产环境建议绝对路径或持久卷，重启必须使用同一个数据库。不要放临时目录，不要在发布时清空 `data/`。
-5. 可选 `PAYMENT_RPC_URL`（必须为 Base Sepolia RPC）、`X402_FACILITATOR_URL`。仅从启动命令继承 HTTP(S) 代理，不把代理写入代码或 `.env`；不会把 SOCKS URL 伪装成 HTTP。
+5. 配置 `PAYMENT_RPC_URL`（建议专属 Base 主网 RPC，公共节点易 429 限流）、`X402_FACILITATOR_URL`（同机部署建议填内网回环 `http://127.0.0.1:<端口>/facilitator`，默认 `https://x402facilitator.24os.cn/facilitator`）、`X402_FACILITATOR_AUTH_TOKEN`（与自托管服务的 `FACILITATOR_AUTH_TOKEN` 一致）。内网回环调用自动绕过本地代理；仅从启动命令继承 HTTP(S) 代理，不把代理写入代码或 `.env`。
 6. 代码变更后手动重启服务。本次开发不自动重启实际交易服务。
 7. SQLite 使用 WAL。在线备份请使用 SQLite backup API；不能在写入期间只拷贝 `.sqlite` 而忽略 WAL。数据库和订单凭证属于敏感数据，不应纳入 Git 或公开静态目录。
 8. pkg/字节码部署需要在二进制旁的 `node_modules` 安装与目标平台、CPU 和 pkg Node ABI 匹配的 `better-sqlite3`。构建时将它作为外部原生依赖；不能复制 macOS 的 `.node` 文件到 Linux。本次未执行跨平台二进制打包。

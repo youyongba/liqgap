@@ -10,7 +10,7 @@ const source = fs.readFileSync(path.join(process.cwd(), 'public/payment-client.j
 const connectionSource = source.slice(source.indexOf('async function walletConnect()'), source.indexOf('async function queryOrder()'));
 const paymentSource = source.slice(source.indexOf('async function pay('), source.indexOf('function render()'));
 const address = '0x1111111111111111111111111111111111111111';
-const session = (chain = 84532) => ({
+const session = (chain = 8453) => ({
   expiry: Math.floor(Date.now() / 1000) + 3600,
   namespaces: { eip155: { accounts: [`eip155:${chain}:${address}`] } }
 });
@@ -26,14 +26,14 @@ function harness(overrides = {}) {
       assert.ok(this.session, 'No wallet request may run without a session');
       calls.push(method);
       if (method === 'eth_requestAccounts') return [address];
-      if (method === 'eth_chainId') return '0x14a34';
+      if (method === 'eth_chainId') return '0x2105';
       throw new Error(`Unexpected request: ${method}`);
     },
     ...overrides
   };
   const messages = [];
   const sandbox = {
-    config: { chainId: 84532, projectId: 'test', disclaimerVersion: 'test' },
+    config: { chainId: 8453, chainHex: '0x2105', chainName: 'Base', projectId: 'test', disclaimerVersion: 'test' },
     walletPromise: undefined,
     busy: false,
     modal: { querySelectorAll: () => [] },
@@ -148,7 +148,7 @@ test('HTTP 400 with canResign clears rejected signature so next pay can re-sign 
   sandbox.api = async (url, options) => {
     calls.push(`${options?.method || 'GET'} ${url}`);
     if (options?.method === 'POST' && options.headers['PAYMENT-SIGNATURE']) {
-      throw Object.assign(new Error('钱包 Base Sepolia 测试网 USDC 余额不足'), {
+      throw Object.assign(new Error('钱包 Base 主网 USDC 余额不足'), {
         status: 400,
         data: { canResign: true, invalidReason: 'invalid_exact_evm_insufficient_balance' }
       });

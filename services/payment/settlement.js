@@ -125,7 +125,10 @@ function createSettlementService(store, { settle, fetchPayment }) {
         return;
       }
       const result = await settle(payload, config.requirements(order));
-      if (result.transaction && /^0x[a-f0-9]{64}$/i.test(result.transaction)) {
+      if (result && !result.success && (result.errorReason || result.errorMessage)) {
+        console.warn('[payment settle rejected]', id, result.errorReason || '', result.errorMessage || '');
+      }
+      if (result && result.transaction && /^0x[a-f0-9]{64}$/i.test(result.transaction)) {
         store.pending(id, result.transaction.toLowerCase(), '正在核对链上到账记录');
       }
       order = store.get(id);

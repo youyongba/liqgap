@@ -1,5 +1,5 @@
 import { createWalletClient, custom } from 'viem';
-import { baseSepolia } from 'viem/chains';
+import { base } from 'viem/chains';
 import { x402Client } from '@x402/core/client';
 import { ExactEvmScheme } from '@x402/evm/exact/client';
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from '@x402/core/http';
@@ -102,7 +102,7 @@ async function walletConnect() {
       methods: ['eth_sendTransaction', 'personal_sign', 'eth_signTypedData_v4'],
       optionalMethods: ['wallet_switchEthereumChain'],
       events: ['chainChanged', 'accountsChanged'],
-      rpcMap: { [config.chainId]: 'https://sepolia.base.org' },
+      rpcMap: { [config.chainId]: config.rpcUrl || 'https://mainnet.base.org' },
       metadata: { name: 'Liquidity Gap', description: '行情分析工具访问授权',
         url: location.origin, icons: [] },
       qrModalOptions: { themeMode: 'dark', themeVariables: { '--wcm-z-index': '10001' } }
@@ -120,7 +120,7 @@ async function walletConnect() {
   const accounts = Object.values(provider.session.namespaces || {})
     .flatMap(namespace => namespace.accounts || []);
   if (!accounts.some(account => account.startsWith(chainPrefix))) {
-    throw new Error('手机钱包未授权 Base Sepolia 账户，请点击“重置钱包连接”后重新连接并批准该网络。');
+    throw new Error('手机钱包未授权 Base 主网账户，请点击“重置钱包连接”后重新连接并批准 Base 网络。');
   }
   return provider;
 }
@@ -246,25 +246,26 @@ async function pay(type, mobile) {
     const address = accounts[0];
     const chainId = Number(await provider.request({ method: 'eth_chainId' }));
     if (chainId !== config.chainId) {
+      const targetHex = config.chainHex || `0x${config.chainId.toString(16)}`;
       try {
-        await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x14a34' }] });
+        await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: targetHex }] });
       } catch (switchErr) {
         if (switchErr?.code === 4902) {
           await provider.request({
             method: 'wallet_addEthereumChain',
             params: [{
-              chainId: '0x14a34',
-              chainName: 'Base Sepolia',
+              chainId: targetHex,
+              chainName: config.chainName || 'Base',
               nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
-              rpcUrls: ['https://sepolia.base.org'],
-              blockExplorerUrls: ['https://sepolia.basescan.org']
+              rpcUrls: [config.rpcUrl || 'https://mainnet.base.org'],
+              blockExplorerUrls: [config.explorerUrl || 'https://basescan.org']
             }]
           });
         } else {
           throw switchErr;
         }
       }
-      if (Number(await provider.request({ method: 'eth_chainId' })) !== config.chainId) throw new Error('请切换到 Base Sepolia 测试网');
+      if (Number(await provider.request({ method: 'eth_chainId' })) !== config.chainId) throw new Error('请切换到 Base 主网');
     }
     if (!order) {
       const { data } = await api('/api/payment/orders', {
@@ -284,13 +285,13 @@ async function pay(type, mobile) {
       if (required.accepts.length !== 1 || accepted.amount !== expected.amount ||
           accepted.network !== config.network || accepted.asset.toLowerCase() !== config.asset.toLowerCase() ||
           accepted.payTo.toLowerCase() !== config.payTo.toLowerCase()) throw new Error('支付要求与展示套餐不一致，已停止');
-      const wallet = createWalletClient({ account: address, chain: baseSepolia, transport: custom(provider) });
+      const wallet = createWalletClient({ account: address, chain: base, transport: custom(provider) });
       const client = new x402Client();
       client.setSpendControls({ maxAmountPerPayment: `$${expected.price}` });
       client.register(config.network, new ExactEvmScheme({
         address, signTypedData: args => wallet.signTypedData({ ...args, account: address })
       }));
-      message(`请在钱包确认 ${expected.price} USDC 的 x402 支付授权签名（不是普通登录签名）。`);
+      message(`请在钱包确认 ${expected.price} USDC（Base 主网）的 x402 支付授权签名（不是普通登录签名）。`);
       const payload = await client.createPaymentPayload(required);
       order.signature = encodePaymentSignatureHeader(payload);
       savePending(order); // Retry the same authorization after network loss, never sign another charge.
@@ -337,9 +338,9 @@ function render() {
   modal.setAttribute('aria-modal', 'true');
   modal.setAttribute('aria-labelledby', 'payment-title');
   modal.innerHTML = `<div class="payment-card">
-    <div class="payment-brand"><strong>x402</strong><span>Base Sepolia · 测试网</span></div>
+    <div class="payment-brand"><strong>x402</strong><span>Base 主网 · USDC</span></div>
     <h2 id="payment-title">解锁行情分析工具</h2>
-    <p class="payment-intro">使用测试 USDC 支付，到账后开始计时，不自动续费。</p>
+    <p class="payment-intro">使用 Base 主网真实 USDC 支付，链上确认到账后开始计时，不自动续费。</p>
     <fieldset class="payment-picker"><legend>选择使用时长</legend>
       <div class="payment-plans">${plans.map(([type, plan]) => `
         <label class="payment-plan"><input type="radio" name="payment-plan" value="${type}" ${type === selected ? 'checked' : ''}>

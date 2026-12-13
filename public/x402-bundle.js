@@ -30005,7 +30005,7 @@ ${prettyStateOverride(stateOverride)}`;
   });
 
   // node_modules/multiformats/esm/vendor/base-x.js
-  function base(ALPHABET2, name2) {
+  function base2(ALPHABET2, name2) {
     if (ALPHABET2.length >= 255) {
       throw new TypeError("Alphabet too long");
     }
@@ -30138,7 +30138,7 @@ ${prettyStateOverride(stateOverride)}`;
   var src, _brrp__multiformats_scope_baseX, base_x_default;
   var init_base_x = __esm({
     "node_modules/multiformats/esm/vendor/base-x.js"() {
-      src = base;
+      src = base2;
       _brrp__multiformats_scope_baseX = src;
       base_x_default = _brrp__multiformats_scope_baseX;
     }
@@ -30359,13 +30359,13 @@ ${prettyStateOverride(stateOverride)}`;
   // node_modules/multiformats/esm/src/bases/base2.js
   var base2_exports = {};
   __export(base2_exports, {
-    base2: () => base2
+    base2: () => base22
   });
-  var base2;
+  var base22;
   var init_base22 = __esm({
     "node_modules/multiformats/esm/src/bases/base2.js"() {
       init_base2();
-      base2 = rfc4648({
+      base22 = rfc4648({
         prefix: "0",
         name: "base2",
         alphabet: "01",
@@ -87767,65 +87767,63 @@ ${params.statement}
     serializers
   };
 
-  // node_modules/viem/_esm/chains/definitions/baseSepolia.js
+  // node_modules/viem/_esm/chains/definitions/base.js
   init_defineChain();
-  var sourceId = 11155111;
-  var baseSepolia = /* @__PURE__ */ defineChain({
+  var sourceId = 1;
+  var base = /* @__PURE__ */ defineChain({
     ...chainConfig,
-    id: 84532,
-    network: "base-sepolia",
-    name: "Base Sepolia",
-    nativeCurrency: { name: "Sepolia Ether", symbol: "ETH", decimals: 18 },
+    id: 8453,
+    name: "Base",
+    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
     rpcUrls: {
       default: {
-        http: ["https://sepolia.base.org"]
+        http: ["https://mainnet.base.org"]
       }
     },
     blockExplorers: {
       default: {
         name: "Basescan",
-        url: "https://sepolia.basescan.org",
-        apiUrl: "https://api-sepolia.basescan.org/api"
+        url: "https://basescan.org",
+        apiUrl: "https://api.basescan.org/api"
       }
     },
     contracts: {
       ...chainConfig.contracts,
       disputeGameFactory: {
         [sourceId]: {
-          address: "0xd6E6dBf4F7EA0ac412fD8b65ED297e64BB7a06E1"
+          address: "0x43edB88C4B80fDD2AdFF2412A7BebF9dF42cB40e"
         }
       },
       l2OutputOracle: {
         [sourceId]: {
-          address: "0x84457ca9D0163FbC4bbfe4Dfbb20ba46e48DF254"
-        }
-      },
-      portal: {
-        [sourceId]: {
-          address: "0x49f53e41452c74589e85ca1677426ba426459e85",
-          blockCreated: 4446677
-        }
-      },
-      l1StandardBridge: {
-        [sourceId]: {
-          address: "0xfd0Bf71F60660E2f608ed56e1659C450eB113120",
-          blockCreated: 4446677
+          address: "0x56315b90c40730925ec5485cf004d835058518A0"
         }
       },
       multicall3: {
         address: "0xca11bde05977b3631167028862be2a173976ca11",
-        blockCreated: 1059647
+        blockCreated: 5022
+      },
+      portal: {
+        [sourceId]: {
+          address: "0x49048044D57e1C92A77f79988d21Fa8fAF74E97e",
+          blockCreated: 17482143
+        }
+      },
+      l1StandardBridge: {
+        [sourceId]: {
+          address: "0x3154Cf16ccdb4C6d922629664174b904d80F2C35",
+          blockCreated: 17482143
+        }
       }
     },
-    testnet: true,
     sourceId
   });
-  var baseSepoliaPreconf = /* @__PURE__ */ defineChain({
-    ...baseSepolia,
+  var basePreconf = /* @__PURE__ */ defineChain({
+    ...base,
     experimental_preconfirmationTime: 200,
     rpcUrls: {
       default: {
-        http: ["https://sepolia-preconf.base.org"]
+        http: ["https://mainnet-preconf.base.org"]
       }
     }
   });
@@ -123126,7 +123124,7 @@ ${t45.length}`);
         methods: ["eth_sendTransaction", "personal_sign", "eth_signTypedData_v4"],
         optionalMethods: ["wallet_switchEthereumChain"],
         events: ["chainChanged", "accountsChanged"],
-        rpcMap: { [config2.chainId]: "https://sepolia.base.org" },
+        rpcMap: { [config2.chainId]: config2.rpcUrl || "https://mainnet.base.org" },
         metadata: {
           name: "Liquidity Gap",
           description: "\u884C\u60C5\u5206\u6790\u5DE5\u5177\u8BBF\u95EE\u6388\u6743",
@@ -123149,7 +123147,7 @@ ${t45.length}`);
     const chainPrefix = `eip155:${config2.chainId}:`;
     const accounts = Object.values(provider.session.namespaces || {}).flatMap((namespace) => namespace.accounts || []);
     if (!accounts.some((account) => account.startsWith(chainPrefix))) {
-      throw new Error("\u624B\u673A\u94B1\u5305\u672A\u6388\u6743 Base Sepolia \u8D26\u6237\uFF0C\u8BF7\u70B9\u51FB\u201C\u91CD\u7F6E\u94B1\u5305\u8FDE\u63A5\u201D\u540E\u91CD\u65B0\u8FDE\u63A5\u5E76\u6279\u51C6\u8BE5\u7F51\u7EDC\u3002");
+      throw new Error("\u624B\u673A\u94B1\u5305\u672A\u6388\u6743 Base \u4E3B\u7F51\u8D26\u6237\uFF0C\u8BF7\u70B9\u51FB\u201C\u91CD\u7F6E\u94B1\u5305\u8FDE\u63A5\u201D\u540E\u91CD\u65B0\u8FDE\u63A5\u5E76\u6279\u51C6 Base \u7F51\u7EDC\u3002");
     }
     return provider;
   }
@@ -123279,25 +123277,26 @@ ${t45.length}`);
       const address = accounts[0];
       const chainId = Number(await provider.request({ method: "eth_chainId" }));
       if (chainId !== config2.chainId) {
+        const targetHex = config2.chainHex || `0x${config2.chainId.toString(16)}`;
         try {
-          await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x14a34" }] });
+          await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: targetHex }] });
         } catch (switchErr) {
           if (switchErr?.code === 4902) {
             await provider.request({
               method: "wallet_addEthereumChain",
               params: [{
-                chainId: "0x14a34",
-                chainName: "Base Sepolia",
+                chainId: targetHex,
+                chainName: config2.chainName || "Base",
                 nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-                rpcUrls: ["https://sepolia.base.org"],
-                blockExplorerUrls: ["https://sepolia.basescan.org"]
+                rpcUrls: [config2.rpcUrl || "https://mainnet.base.org"],
+                blockExplorerUrls: [config2.explorerUrl || "https://basescan.org"]
               }]
             });
           } else {
             throw switchErr;
           }
         }
-        if (Number(await provider.request({ method: "eth_chainId" })) !== config2.chainId) throw new Error("\u8BF7\u5207\u6362\u5230 Base Sepolia \u6D4B\u8BD5\u7F51");
+        if (Number(await provider.request({ method: "eth_chainId" })) !== config2.chainId) throw new Error("\u8BF7\u5207\u6362\u5230 Base \u4E3B\u7F51");
       }
       if (!order) {
         const { data } = await api5("/api/payment/orders", {
@@ -123320,14 +123319,14 @@ ${t45.length}`);
         const expected = config2.plans[type];
         const accepted = required2.accepts[0];
         if (required2.accepts.length !== 1 || accepted.amount !== expected.amount || accepted.network !== config2.network || accepted.asset.toLowerCase() !== config2.asset.toLowerCase() || accepted.payTo.toLowerCase() !== config2.payTo.toLowerCase()) throw new Error("\u652F\u4ED8\u8981\u6C42\u4E0E\u5C55\u793A\u5957\u9910\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u505C\u6B62");
-        const wallet = createWalletClient({ account: address, chain: baseSepolia, transport: custom(provider) });
+        const wallet = createWalletClient({ account: address, chain: base, transport: custom(provider) });
         const client = new x402Client();
         client.setSpendControls({ maxAmountPerPayment: `$${expected.price}` });
         client.register(config2.network, new ExactEvmScheme({
           address,
           signTypedData: (args) => wallet.signTypedData({ ...args, account: address })
         }));
-        message(`\u8BF7\u5728\u94B1\u5305\u786E\u8BA4 ${expected.price} USDC \u7684 x402 \u652F\u4ED8\u6388\u6743\u7B7E\u540D\uFF08\u4E0D\u662F\u666E\u901A\u767B\u5F55\u7B7E\u540D\uFF09\u3002`);
+        message(`\u8BF7\u5728\u94B1\u5305\u786E\u8BA4 ${expected.price} USDC\uFF08Base \u4E3B\u7F51\uFF09\u7684 x402 \u652F\u4ED8\u6388\u6743\u7B7E\u540D\uFF08\u4E0D\u662F\u666E\u901A\u767B\u5F55\u7B7E\u540D\uFF09\u3002`);
         const payload = await client.createPaymentPayload(required2);
         order.signature = encodePaymentSignatureHeader(payload);
         savePending(order);
@@ -123373,9 +123372,9 @@ ${t45.length}`);
     modal.setAttribute("aria-modal", "true");
     modal.setAttribute("aria-labelledby", "payment-title");
     modal.innerHTML = `<div class="payment-card">
-    <div class="payment-brand"><strong>x402</strong><span>Base Sepolia \xB7 \u6D4B\u8BD5\u7F51</span></div>
+    <div class="payment-brand"><strong>x402</strong><span>Base \u4E3B\u7F51 \xB7 USDC</span></div>
     <h2 id="payment-title">\u89E3\u9501\u884C\u60C5\u5206\u6790\u5DE5\u5177</h2>
-    <p class="payment-intro">\u4F7F\u7528\u6D4B\u8BD5 USDC \u652F\u4ED8\uFF0C\u5230\u8D26\u540E\u5F00\u59CB\u8BA1\u65F6\uFF0C\u4E0D\u81EA\u52A8\u7EED\u8D39\u3002</p>
+    <p class="payment-intro">\u4F7F\u7528 Base \u4E3B\u7F51\u771F\u5B9E USDC \u652F\u4ED8\uFF0C\u94FE\u4E0A\u786E\u8BA4\u5230\u8D26\u540E\u5F00\u59CB\u8BA1\u65F6\uFF0C\u4E0D\u81EA\u52A8\u7EED\u8D39\u3002</p>
     <fieldset class="payment-picker"><legend>\u9009\u62E9\u4F7F\u7528\u65F6\u957F</legend>
       <div class="payment-plans">${plans.map(([type, plan]) => `
         <label class="payment-plan"><input type="radio" name="payment-plan" value="${type}" ${type === selected ? "checked" : ""}>

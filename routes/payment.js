@@ -4,47 +4,105 @@ const express = require('express');
 const crypto = require('crypto');
 const { getAddress, verifyMessage } = require('viem');
 const { createSiweMessage } = require('viem/siwe');
-const { HTTPFacilitatorClient } = require('@x402/core/server');
 const { encodePaymentRequiredHeader, decodePaymentSignatureHeader } = require('@x402/core/http');
 const { ProxyAgent, fetch: httpFetch } = require('undici');
 const { createStore } = require('../services/payment/store');
 const config = require('../services/payment/config');
-const disclaimerVersion = '2026-11-25';
+const disclaimerVersion = '2026-12-13';
 const usernameOf = value => typeof value === 'string' && /^[\p{Script=Han}a-zA-Z0-9_-]{1,48}$/u.test(value.trim()) ? value.trim() : null;
 const validExpiry = value => Number.isSafeInteger(value) && value > Date.now() && value <= 8640000000000000;
 const { createSettlementService } = require('../services/payment/settlement');
 
+function normalizeFacilitatorUrl(raw) {
+  const input = (raw || 'https://x402facilitator.24os.cn/facilitator').trim();
+  try {
+    const parsed = new URL(input);
+    if (!parsed.pathname || parsed.pathname === '/') {
+      parsed.pathname = '/facilitator';
+    }
+    return parsed.toString().replace(/\/$/, '');
+  } catch (_) {
+    return input.replace(/\/$/, '');
+  }
+}
+
+function isLoopbackUrl(url) {
+  try {
+    const host = new URL(url).hostname;
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  } catch (_) {
+    return false;
+  }
+}
+
 const proxy = process.env.https_proxy || process.env.HTTPS_PROXY || process.env.http_proxy || process.env.HTTP_PROXY;
 // A SOCKS URL is not an HTTP proxy. Never silently rewrite proxy protocols.
 const dispatcher = proxy && /^https?:\/\//.test(proxy) ? new ProxyAgent(proxy) : undefined;
-const fetchPayment = (url, options) => httpFetch(url, { ...options, ...(dispatcher ? { dispatcher } : {}) });
-const facilitator = new HTTPFacilitatorClient({
-  url: process.env.X402_FACILITATOR_URL || 'https://x402.org/facilitator',
-  timeoutMs: 20000
+const fetchPayment = (url, options) => httpFetch(url, {
+  ...options,
+  ...(dispatcher && !isLoopbackUrl(url) ? { dispatcher } : {})
 });
-const facilitatorUrl = process.env.X402_FACILITATOR_URL || 'https://x402.org/facilitator';
-async function control(operation, paymentPayload, paymentRequirements) {
-  if (!dispatcher) {
-    try {
-      return await facilitator[operation](paymentPayload, paymentRequirements);
-    } catch (err) {
-      if (operation === 'verify' && err && err.name === 'VerifyError') {
-        return { isValid: false, invalidReason: err.invalidReason, invalidMessage: err.invalidMessage, payer: err.payer };
-      }
-      throw err;
-    }
+const facilitatorUrl = normalizeFacilitatorUrl(process.env.X402_FACILITATOR_URL);
+const facilitatorProtocol = (process.env.X402_FACILITATOR_PROTOCOL || 'v1').trim().toLowerCase();
+const facilitatorAuthToken = (process.env.X402_FACILITATOR_AUTH_TOKEN || process.env.FACILITATOR_AUTH_TOKEN || '').trim();
+const facilitatorTimeoutMs = 30000;
+
+function toAbsoluteResourceUrl(rawUrl) {
+  if (typeof rawUrl === 'string' && /^https?:\/\//i.test(rawUrl)) return rawUrl;
+  const pathPart = typeof rawUrl === 'string' && rawUrl.startsWith('/') ? rawUrl : '/api/payment';
+  return `https://liqgap.24os.cn${pathPart}`;
+}
+
+function buildFacilitatorBody(paymentPayload, paymentRequirements, protocol = facilitatorProtocol) {
+  if (protocol === 'v2') {
+    return { x402Version: 2, paymentPayload, paymentRequirements };
   }
-  // SDK transport has no per-client dispatcher. Keep proxy routing scoped to payment calls.
-  const response = await fetchPayment(`${facilitatorUrl.replace(/\/$/, '')}/${operation}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements }),
-    signal: AbortSignal.timeout(facilitator.timeoutMs)
+  // Self-hosted @x402-sovereign/core facilitator implements x402 v1 (network: "base", maxAmountRequired).
+  // The underlying EIP-3009 TransferWithAuthorization signature is identical between v1 and v2.
+  const v1Network = paymentRequirements.network === config.network ? config.v1Network : paymentRequirements.network;
+  return {
+    x402Version: 1,
+    paymentPayload: {
+      x402Version: 1,
+      scheme: paymentRequirements.scheme || 'exact',
+      network: v1Network,
+      payload: paymentPayload.payload
+    },
+    paymentRequirements: {
+      scheme: paymentRequirements.scheme || 'exact',
+      network: v1Network,
+      maxAmountRequired: String(paymentRequirements.amount),
+      resource: toAbsoluteResourceUrl(paymentPayload?.resource?.url),
+      description: paymentPayload?.resource?.description || '行情分析工具访问权限',
+      mimeType: paymentPayload?.resource?.mimeType || 'application/json',
+      payTo: paymentRequirements.payTo,
+      maxTimeoutSeconds: paymentRequirements.maxTimeoutSeconds || 300,
+      asset: paymentRequirements.asset,
+      extra: {
+        name: paymentRequirements.extra?.name || 'USD Coin',
+        version: paymentRequirements.extra?.version || '2'
+      }
+    }
+  };
+}
+
+async function control(operation, paymentPayload, paymentRequirements) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (facilitatorAuthToken) headers.Authorization = `Bearer ${facilitatorAuthToken}`;
+  const response = await fetchPayment(`${facilitatorUrl}/${operation}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(buildFacilitatorBody(paymentPayload, paymentRequirements)),
+    signal: AbortSignal.timeout(facilitatorTimeoutMs)
   });
   const text = await response.text();
   let body = null;
   try { body = text ? JSON.parse(text) : null; } catch (_) { body = null; }
   if (operation === 'verify' && body && typeof body === 'object' && 'isValid' in body) return body;
-  if (!response.ok) throw new Error(`Facilitator HTTP ${response.status}`);
+  if (!response.ok) {
+    const detail = text ? `: ${text.slice(0, 160)}` : '';
+    throw new Error(`Facilitator HTTP ${response.status}${detail}`);
+  }
   return body;
 }
 
@@ -52,7 +110,7 @@ function formatVerifyFailure(verification) {
   const reason = String(verification?.invalidReason || '');
   const detail = `${reason} ${String(verification?.invalidMessage || '')}`;
   if (/insufficient_balance|insufficient_funds|exceeds balance/i.test(detail)) {
-    return '钱包 Base Sepolia 测试网 USDC 余额不足，请确认余额足够且为测试网 USDC 后重试。';
+    return '钱包 Base 主网 USDC 余额不足，请确认余额足够且为 Base 主网 USDC 后重试。';
   }
   if (/valid_before|deadline_expired|expired/i.test(detail)) {
     return '支付授权签名已过期（有效期 5 分钟），请重新点击支付按钮再次签名。';
@@ -63,11 +121,14 @@ function formatVerifyFailure(verification) {
   if (/nonce_already_used|authorization is used/i.test(detail)) {
     return '该支付授权已在链上使用，请先点击“查询已有订单”，或取消未提交订单后重试。';
   }
+  if (/pay_to|recipient|whitelist|not allowed/i.test(detail)) {
+    return '收款地址未通过结算节点白名单校验，请联系运营方核对收款配置。';
+  }
   if (/signature|signer/i.test(reason)) {
-    return '钱包签名验证未通过，请确认使用普通 EVM 账户（非不支持 EIP-3009 的合约钱包）且已切换到 Base Sepolia 测试网后重试。';
+    return '钱包签名验证未通过，请确认使用普通 EVM 账户（非不支持 EIP-3009 的合约钱包）且已切换到 Base 主网后重试。';
   }
   if (/eip3009_not_supported|token_name|token_version|network_mismatch/i.test(reason)) {
-    return '当前网络或代币合约不匹配，请确认钱包已切换到 Base Sepolia 测试网后重试。';
+    return '当前网络或代币合约不匹配，请确认钱包已切换到 Base 主网后重试。';
   }
   return reason
     ? `支付签名验证未通过（${reason}），请检查余额、网络和钱包支持。`
@@ -130,7 +191,7 @@ function createPaymentRouter({ store = createStore(), verify = (p, r) => control
     const browserKey = crypto.randomBytes(32).toString('hex');
     const origin = req.recoveryOrigin;
     const message = createSiweMessage({ domain: origin.host, uri: origin.origin, address,
-      version: '1', chainId: 84532, nonce: crypto.randomBytes(16).toString('hex'),
+      version: '1', chainId: config.chainId, nonce: crypto.randomBytes(16).toString('hex'),
       issuedAt: new Date(now), expirationTime: new Date(now + ttl),
       statement: 'Restore Liquidity Gap access on this browser. Login only; no transaction, payment or renewal.' });
     challenges.set(browserKey, { address, origin: origin.origin, message, expiresAt: now + ttl });
@@ -156,9 +217,20 @@ function createPaymentRouter({ store = createStore(), verify = (p, r) => control
     setAccess(req, res, session);
     res.json({ hasAccess: true, expiresAt: session.expiresAt });
   }));
-  router.get('/config', (_req, res) => res.json({ plans: config.plans, network: config.network,
-    chainId: 84532, chainName: 'Base Sepolia', asset: config.asset, payTo: config.payTo,
-    projectId: config.projectId, testnet: true, disclaimerVersion }));
+  router.get('/config', (_req, res) => res.json({
+    plans: config.plans,
+    network: config.network,
+    chainId: config.chainId,
+    chainHex: config.chainHex,
+    chainName: config.chainName,
+    asset: config.asset,
+    payTo: config.payTo,
+    rpcUrl: config.publicRpcUrl,
+    explorerUrl: config.explorerUrl,
+    projectId: config.projectId,
+    testnet: false,
+    disclaimerVersion
+  }));
   router.post('/admin/whitelist', requireAdmin, (req, res) => {
     const username = usernameOf(req.body.username);
     const { expiresAt } = req.body;
@@ -254,8 +326,11 @@ function createPaymentRouter({ store = createStore(), verify = (p, r) => control
     const required = config.requirements(order);
     const header = req.get('PAYMENT-SIGNATURE');
     if (!header) {
+      const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+      const host = req.get('host');
+      const resourceUrl = host ? `${proto}://${host}${req.originalUrl}` : toAbsoluteResourceUrl(req.originalUrl);
       const paymentRequired = { x402Version: 2,
-        resource: { url: req.originalUrl, description: '行情分析工具访问权限', mimeType: 'application/json' },
+        resource: { url: resourceUrl, description: '行情分析工具访问权限', mimeType: 'application/json' },
         accepts: [required] };
       return res.status(402).set('PAYMENT-REQUIRED', encodePaymentRequiredHeader(paymentRequired)).json(paymentRequired);
     }
@@ -328,3 +403,6 @@ function getRouter() { return liveRouter || (liveRouter = createPaymentRouter())
 module.exports = (req, res, next) => getRouter()(req, res, next);
 module.exports.checkAuth = (req, res, next) => getRouter().checkAuth(req, res, next);
 module.exports.createPaymentRouter = createPaymentRouter;
+module.exports.buildFacilitatorBody = buildFacilitatorBody;
+module.exports.normalizeFacilitatorUrl = normalizeFacilitatorUrl;
+module.exports.isLoopbackUrl = isLoopbackUrl;

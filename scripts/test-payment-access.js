@@ -14,7 +14,12 @@ const { ExactEvmScheme } = require('@x402/evm/exact/client');
 const { encodePaymentSignatureHeader } = require('@x402/core/http');
 const { createStore } = require('../services/payment/store');
 const config = require('../services/payment/config');
-const { createPaymentRouter } = require('../routes/payment');
+const {
+  createPaymentRouter,
+  buildFacilitatorBody,
+  normalizeFacilitatorUrl,
+  isLoopbackUrl
+} = require('../routes/payment');
 const { isPaymentReceipt, createSettlementService } = require('../services/payment/settlement');
 
 async function main() {
@@ -63,7 +68,30 @@ async function main() {
     assert.equal((await request('/api/payment/buy/daily', { txHash: 'forged' })).status, 410);
     assert.equal((await request('/api/payment/orders', { type: 'weekly' })).status, 400);
     console.log('PASS: 未授权、伪造凭证、旧接口和默认密码均拒绝');
-    const { disclaimerVersion } = (await request('/api/payment/config')).data;
+    const paymentConfig = (await request('/api/payment/config')).data;
+    const { disclaimerVersion } = paymentConfig;
+    assert.equal(paymentConfig.chainId, 8453);
+    assert.equal(paymentConfig.chainHex, '0x2105');
+    assert.equal(paymentConfig.network, 'eip155:8453');
+    assert.equal(paymentConfig.asset, '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913');
+    assert.equal(paymentConfig.payTo, '0x5c8E2fd639AaBa1DdB76504fC33A608528c6f975');
+    assert.equal(paymentConfig.testnet, false);
+    assert.equal(normalizeFacilitatorUrl('https://x402facilitator.24os.cn/'), 'https://x402facilitator.24os.cn/facilitator');
+    assert.equal(normalizeFacilitatorUrl('http://127.0.0.1:4020/facilitator/'), 'http://127.0.0.1:4020/facilitator');
+    assert.equal(isLoopbackUrl('http://127.0.0.1:4020/facilitator'), true);
+    assert.equal(isLoopbackUrl('https://x402facilitator.24os.cn/facilitator'), false);
+    const sampleV1 = buildFacilitatorBody(
+      { x402Version: 2, resource: { url: '/api/payment/orders/test/pay' }, payload: { signature: '0x1234', authorization: { from: account.address } } },
+      config.requirements({ amount: config.plans.daily.amount }),
+      'v1'
+    );
+    assert.equal(sampleV1.x402Version, 1);
+    assert.equal(sampleV1.paymentPayload.network, 'base');
+    assert.equal(sampleV1.paymentRequirements.network, 'base');
+    assert.equal(sampleV1.paymentRequirements.maxAmountRequired, '1000000');
+    assert.equal(sampleV1.paymentRequirements.extra.name, 'USD Coin');
+    assert.equal(sampleV1.paymentRequirements.extra.version, '2');
+    assert.match(sampleV1.paymentRequirements.resource, /^https:\/\//);
     assert.equal((await request('/api/payment/orders', { type: 'daily', disclaimerVersion: '2026-11-18' })).status, 400);
     const secret = process.env.AUTO_TRADE_API_TOKEN;
     const adminPath = '/api/payment/admin/whitelist';
