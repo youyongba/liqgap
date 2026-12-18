@@ -74,7 +74,7 @@ async function main() {
     assert.equal(paymentConfig.chainHex, '0x2105');
     assert.equal(paymentConfig.network, 'eip155:8453');
     assert.equal(paymentConfig.asset, '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913');
-    assert.equal(paymentConfig.payTo, '0x5c8E2fd639AaBa1DdB76504fC33A608528c6f975');
+    assert.equal(paymentConfig.payTo, '0x7bE222e209c7Fa3cC38C0F55d12aC3AB2a5D9D66');
     assert.equal(paymentConfig.testnet, false);
     assert.equal(normalizeFacilitatorUrl('https://x402facilitator.24os.cn/'), 'https://x402facilitator.24os.cn/facilitator');
     assert.equal(normalizeFacilitatorUrl('http://127.0.0.1:4020/facilitator/'), 'http://127.0.0.1:4020/facilitator');

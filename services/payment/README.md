@@ -3,7 +3,7 @@
 ## 当前配置
 
 - 网络：Base 主网（8453），真实 USDC（`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`，EIP-712 `name: "USD Coin"`、`version: "2"`）。
-- 收款地址：`0x5c8E2fd639AaBa1DdB76504fC33A608528c6f975`（可通过 `PAYMENT_PAY_TO` 覆盖，且需在自托管 Facilitator 白名单内）。
+- 收款地址：`0x7bE222e209c7Fa3cC38C0F55d12aC3AB2a5D9D66`（Base 主网 Safe 1/1 合约钱包，可通过 `PAYMENT_PAY_TO` 覆盖，且需在自托管 Facilitator 白名单内）。
 - 套餐：`daily` = 1 USDC / 24 小时；`weekly` = 5 USDC / 7 天；`monthly` = 15 USDC / 30 天。
 - 采用 x402 `exact` / EIP-3009：浏览器端钱包签名 → 后端适配自托管 `@x402-sovereign/core`（x402 v1）验证与结算 → RPC 核对成功回执、USDC Transfer 和 AuthorizationUsed → SQLite 签发权限。
 - 本模块不保证任意智能合约钱包都支持 EIP-3009；需钱包与 facilitator 同时支持。不能因为钱包连接成功就跳过结算验证。
