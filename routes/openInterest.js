@@ -228,6 +228,10 @@ router.get('/openInterest', async (req, res) => {
       Number.isFinite(p.openTime) && Number.isFinite(p.openInterest)
     ).sort((a, b) => a.openTime - b.openTime);
 
+    if (series.length === 0) {
+      throw new Error('OI 数据为空 (empty open interest history)');
+    }
+
     return {
       supported: true,
       symbol,

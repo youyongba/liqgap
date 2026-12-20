@@ -3896,13 +3896,30 @@
   //   - 多 2-5 根（间隔补帧）→ 逐根 update
   // 用 WeakMap 给每个 series 独立缓存 prev，自动 GC。
   const _seriesPrev = new WeakMap();
+  function _sameSeriesPoint(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.time !== b.time) return false;
+    return a.value === b.value &&
+      a.open === b.open &&
+      a.high === b.high &&
+      a.low === b.low &&
+      a.close === b.close &&
+      a.color === b.color;
+  }
+  function _sameSeriesPrefix(prevPoints, points, count) {
+    if (!Array.isArray(prevPoints) || prevPoints.length < count) return false;
+    for (let i = 0; i < count; i += 1) {
+      if (!_sameSeriesPoint(prevPoints[i], points[i])) return false;
+    }
+    return true;
+  }
   function _smartUpdateSeries(series, points) {
     if (!series) return;
     const prev = _seriesPrev.get(series);
     const newLen = points.length;
     if (newLen === 0) {
-      series.setData([]);
-      _seriesPrev.set(series, { firstTime: null, len: 0 });
+      if (!prev || prev.len !== 0) series.setData([]);
+      _seriesPrev.set(series, { firstTime: null, len: 0, points: [] });
       return;
     }
     const newFirstTime = points[0].time;
@@ -3911,20 +3928,30 @@
     } else {
       const diff = newLen - prev.len;
       if (diff === 0) {
-        series.update(points[newLen - 1]);
+        // 历史点若有变化（例如长时间后台切回后 OI/CVD 补齐此前画平的历史柱），
+        // 必须走 setData 重写，不能仅 update 最后一根。
+        if (!_sameSeriesPrefix(prev.points, points, newLen - 1)) {
+          series.setData(points);
+        } else if (!_sameSeriesPoint(prev.points[newLen - 1], points[newLen - 1])) {
+          series.update(points[newLen - 1]);
+        }
       } else if (diff >= 1 && diff <= 5) {
-        // 倒数第 (diff+1) 根开始逐根 update：settled 的 + 新加的
-        const start = Math.max(0, prev.len - 1);
-        for (let i = start; i < newLen; i += 1) {
-          try { series.update(points[i]); } catch (_) { /* time 顺序异常时退化全量 */
-            series.setData(points); break;
+        if (!_sameSeriesPrefix(prev.points, points, Math.max(0, prev.len - 1))) {
+          series.setData(points);
+        } else {
+          // 倒数第 (diff+1) 根开始逐根 update：settled 的 + 新加的
+          const start = Math.max(0, prev.len - 1);
+          for (let i = start; i < newLen; i += 1) {
+            try { series.update(points[i]); } catch (_) { /* time 顺序异常时退化全量 */
+              series.setData(points); break;
+            }
           }
         }
       } else {
         series.setData(points);
       }
     }
-    _seriesPrev.set(series, { firstTime: newFirstTime, len: newLen });
+    _seriesPrev.set(series, { firstTime: newFirstTime, len: newLen, points });
   }
 
   // ============================================================
@@ -5296,6 +5323,8 @@
   // 用户主动 restart（切换 symbol/market/interval / 点刷新）
   function restartSSE() {
     dataGeneration += 1;
+    staleRefreshAttempts = 0;
+    clearStaleRefresh();
     if (!sseState.supported) return;
     stopSSE();
     sseState.backoffMs = 1000;
@@ -5305,6 +5334,13 @@
   // ---- 主轮询循环 (Main poll cycle) ----
   let inFlight = false;
   let pollPending = false;
+  let staleRefreshTimer = null;
+  let staleRefreshAttempts = 0;
+  const STALE_REFRESH_DELAY_MS = 2500;
+  const MAX_STALE_REFRESH_ATTEMPTS = 2;
+  function clearStaleRefresh() {
+    if (staleRefreshTimer) { clearTimeout(staleRefreshTimer); staleRefreshTimer = null; }
+  }
   async function poll() {
     if (inFlight) {
       pollPending = true;
@@ -5312,6 +5348,7 @@
     }
     inFlight = true;
     pollPending = false;
+    clearStaleRefresh();
     const symbol = els.symbol.value.trim().toUpperCase() || 'BTCUSDT';
     const market = els.market.value;
     const interval = els.interval.value;
@@ -5394,6 +5431,18 @@
       // 内部 crosshair 状态被擦掉 → hover 中虚线消失。统一在这里恢复。
       try { _restoreHoverCrosshairs(); } catch (_) { /* noop */ }
 
+      const hasStale = requestedUrls.some(url => fetchJsonSoft.cacheInfo[url]?.stale);
+      if (hasStale && !document.hidden && staleRefreshAttempts < MAX_STALE_REFRESH_ATTEMPTS) {
+        staleRefreshAttempts += 1;
+        clearStaleRefresh();
+        staleRefreshTimer = setTimeout(() => {
+          staleRefreshTimer = null;
+          if (!document.hidden && !inFlight) poll();
+        }, STALE_REFRESH_DELAY_MS);
+      } else if (!hasStale && !failed.length) {
+        staleRefreshAttempts = 0;
+      }
+
       const elapsed = Date.now() - startedAt;
       if (failed.length) {
         const firstErr = requestedUrls.map(url => fetchJsonSoft.lastErrors[url]).find(Boolean) || '';
@@ -5402,7 +5451,7 @@
           `部分数据暂未更新（保留最近数据）: ${failed.join(',')} · ${nowBJTimeHMS()} (UTC+8) (${elapsed}ms)${detail}`,
           true
         );
-      } else if (requestedUrls.some(url => fetchJsonSoft.cacheInfo[url]?.stale)) {
+      } else if (hasStale) {
         setStatus(`部分指标使用缓存，后台更新中 · ${nowBJTimeHMS()} (UTC+8)`, true);
       } else if (isSSEDriving()) {
         // SSE 在线时刷新一次"实时 / Live"标签里的时间戳，让用户能看到面板还活着
@@ -5430,6 +5479,25 @@
   }
   function stopAutoPoll() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    clearStaleRefresh();
+    staleRefreshAttempts = 0;
+  }
+
+  // 页面从后台切回前台时立即补拉 OI / CVD，并检查 SSE 是否在后台断连/静默
+  function handlePageVisible() {
+    if (document.hidden || !pollTimer) return;
+    staleRefreshAttempts = 0;
+    clearStaleRefresh();
+    poll();
+    if (sseState.supported && sseState.active) {
+      const closed = sseState.es && sseState.es.readyState === 2;
+      const lastActivity = Math.max(sseState.lastKlineAt || 0, sseState.lastBookAt || 0, sseState.lastHeartbeatAt || 0);
+      const stale = sseState.ready && lastActivity > 0 && (Date.now() - lastActivity > KLINE_STALE_MS);
+      if (closed || stale) scheduleSSEReconnect();
+    }
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', handlePageVisible);
   }
 
   /**
