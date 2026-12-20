@@ -123019,6 +123019,16 @@ ${t45.length}`);
 
   // public/payment-client.js
   var PENDING_KEY = "liq_gap_pending_order_v2";
+  var ERC20_TRANSFER_ABI = [{
+    name: "transfer",
+    type: "function",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "to", type: "address" },
+      { name: "value", type: "uint256" }
+    ],
+    outputs: [{ name: "", type: "bool" }]
+  }];
   var config2;
   var modal;
   var walletPromise;
@@ -123167,7 +123177,13 @@ ${t45.length}`);
     const text = String(error62.shortMessage || error62.message || "");
     if (error62.status) return text || "\u8BF7\u6C42\u672A\u5B8C\u6210\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
     if ([4001, "ACTION_REJECTED"].includes(error62.code) || /reject|denied|cancel/i.test(text)) {
-      return "\u5DF2\u53D6\u6D88\u94B1\u5305\u64CD\u4F5C\uFF0C\u672A\u521B\u5EFA\u65B0\u7684\u652F\u4ED8\u6388\u6743\u3002";
+      return "\u5DF2\u53D6\u6D88\u94B1\u5305\u64CD\u4F5C\uFF0C\u672A\u521B\u5EFA\u65B0\u7684\u652F\u4ED8\u6388\u6743\u6216\u8F6C\u8D26\u3002";
+    }
+    if (/exceeds balance|transfer amount exceeds/i.test(text)) {
+      return "\u94B1\u5305 Base \u4E3B\u7F51 USDC \u4F59\u989D\u4E0D\u8DB3\uFF0C\u8BF7\u786E\u8BA4\u4F59\u989D\u540E\u91CD\u8BD5\u3002";
+    }
+    if (/insufficient funds/i.test(text)) {
+      return "\u94B1\u5305 Base ETH\uFF08\u94FE\u4E0A\u77FF\u5DE5\u8D39\uFF09\u6216 Base USDC \u4F59\u989D\u4E0D\u8DB3\uFF0C\u8BF7\u786E\u8BA4\u4F59\u989D\u540E\u91CD\u8BD5\u3002";
     }
     if (/reset|disconnect|expired|pairing|proposal|call connect\(\) before request\(\)/i.test(text)) {
       return "\u624B\u673A\u94B1\u5305\u8FDE\u63A5\u5DF2\u4E2D\u65AD\u3002\u8BF7\u56DE\u5230\u6B64\u9875\u9762\uFF0C\u70B9\u51FB\u201C\u91CD\u7F6E\u94B1\u5305\u8FDE\u63A5\u201D\u540E\u91CD\u65B0\u8FDE\u63A5\uFF1B\u5DF2\u6709\u8BA2\u5355\u8BF7\u7EE7\u7EED\u67E5\u8BE2\uFF0C\u4E0D\u8981\u91CD\u590D\u652F\u4ED8\u3002";
@@ -123188,7 +123204,9 @@ ${t45.length}`);
         clearPending();
         message(data.state === "revoked" ? "\u8BE5\u8BA2\u5355\u6743\u9650\u5DF2\u88AB\u64A4\u9500\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u652F\u4ED8\u3002" : data.state === "deleted" ? "\u8BE5\u8BA2\u5355\u51ED\u8BC1\u5DF2\u88AB\u5220\u9664\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u652F\u4ED8\u3002" : data.state === "cancelled" ? "\u8BA2\u5355\u5DF2\u53D6\u6D88\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u652F\u4ED8\u3002" : "\u8BE5\u8BA2\u5355\u6743\u9650\u5DF2\u5230\u671F\uFF0C\u53EF\u4EE5\u91CD\u65B0\u9009\u62E9\u5957\u9910\u652F\u4ED8\u3002");
       } else if (data.state === "pending") {
-        message(`\u8BA2\u5355 ${order.id}\uFF1A${data.error || "\u652F\u4ED8\u6388\u6743\u5DF2\u63D0\u4EA4\uFF0C\u6B63\u5728\u6838\u5BF9\u94FE\u4E0A\u5230\u8D26\uFF1B\u5207\u56DE\u672C\u9875\u9762\u53EF\u7EE7\u7EED\u67E5\u8BE2\u3002"}`);
+        message(`\u8BA2\u5355 ${order.id}\uFF1A${data.error || "\u652F\u4ED8\u5DF2\u63D0\u4EA4\uFF0C\u6B63\u5728\u6838\u5BF9\u94FE\u4E0A\u5230\u8D26\uFF1B\u5207\u56DE\u672C\u9875\u9762\u53EF\u7EE7\u7EED\u67E5\u8BE2\u3002"}`);
+      } else if (order.txHash && order.wallet) {
+        await submitDirectTransfer(order);
       } else {
         message("\u8BA2\u5355\u5DF2\u4FDD\u5B58\uFF0C\u70B9\u51FB\u539F\u5957\u9910\u652F\u4ED8\u6309\u94AE\u53EF\u7EE7\u7EED\u7B7E\u540D\u6216\u63D0\u4EA4\u3002");
       }
@@ -123210,6 +123228,15 @@ ${t45.length}`);
       message("\u6CA1\u6709\u5F85\u5904\u7406\u8BA2\u5355\u3002");
       return;
     }
+    if (order.txHash) {
+      message("\u8BE5\u8BA2\u5355\u5DF2\u53D1\u8D77\u94FE\u4E0A\u8F6C\u8D26\uFF0C\u4E0D\u80FD\u53D6\u6D88\uFF0C\u6B63\u5728\u63D0\u4EA4\u6838\u5BF9\u5230\u8D26\u8BB0\u5F55\u3002");
+      try {
+        await submitDirectTransfer(order);
+      } catch (error62) {
+        message(friendlyError(error62));
+      }
+      return;
+    }
     try {
       await api5(`/api/payment/orders/${order.id}`, { method: "DELETE", headers: { "X-Order-Key": order.key } });
       clearPending();
@@ -123223,14 +123250,19 @@ ${t45.length}`);
       }
     }
   }
-  async function pay2(type, mobile) {
+  function selectedMethod() {
+    const checked = modal && modal.querySelector('input[name="payment-method"]:checked');
+    return checked && checked.value === "x402" ? "x402" : "direct";
+  }
+  async function pay2(type, mobile, method = selectedMethod()) {
     if (busy) return;
     if (!document.getElementById("payment-consent").checked) {
       message("\u8BF7\u5148\u9605\u8BFB\u5E76\u52FE\u9009\u514D\u8D23\u58F0\u660E\u3002");
       return;
     }
     busy = true;
-    modal.querySelectorAll('[data-mobile], input[name="payment-plan"]').forEach((el) => {
+    const controls = modal.querySelectorAll('[data-mobile], input[name="payment-plan"], input[name="payment-method"]');
+    controls.forEach((el) => {
       el.disabled = true;
     });
     try {
@@ -123263,13 +123295,16 @@ ${t45.length}`);
           } else if (existing.state !== "new") {
             await queryOrder();
             return;
+          } else if (order.txHash) {
+            await submitDirectTransfer(order);
+            return;
           } else if (order.signature) {
             await submitSignedOrder(order);
             return;
           }
         }
       }
-      message("\u6B63\u5728\u8FDE\u63A5\u94B1\u5305\uFF0C\u8BF7\u5728\u624B\u673A\u94B1\u5305\u4E2D\u6279\u51C6\u8FDE\u63A5\uFF0C\u5E76\u8FD4\u56DE\u6B64\u9875\u9762\u5B8C\u6210\u652F\u4ED8\u7B7E\u540D\u3002");
+      message(mobile ? "\u6B63\u5728\u8FDE\u63A5\u94B1\u5305\uFF0C\u8BF7\u5728\u624B\u673A\u94B1\u5305\u4E2D\u6279\u51C6\u8FDE\u63A5\uFF0C\u5E76\u8FD4\u56DE\u6B64\u9875\u9762\u5B8C\u6210\u652F\u4ED8\u3002" : "\u6B63\u5728\u8FDE\u63A5\u6D4F\u89C8\u5668\u94B1\u5305\uFF0C\u8BF7\u786E\u8BA4\u5207\u6362\u5230 Base \u4E3B\u7F51\u3002");
       const provider = mobile ? await walletConnect() : window.ethereum;
       if (!provider) throw new Error("\u672A\u68C0\u6D4B\u5230\u6D4F\u89C8\u5668\u94B1\u5305\u3002\u624B\u673A\u53EF\u4F7F\u7528\u94B1\u5305\u5185\u7F6E\u6D4F\u89C8\u5668\uFF0C\u6216\u9009\u62E9\u624B\u673A\u94B1\u5305\u8FDE\u63A5\u3002");
       const accounts = await provider.request({ method: "eth_requestAccounts" });
@@ -123304,8 +123339,35 @@ ${t45.length}`);
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ type, disclaimerVersion: config2.disclaimerVersion })
         });
-        order = { ...data, type };
+        order = { ...data, type, method };
         savePending(order);
+      } else if (order.method !== method) {
+        order.method = method;
+        savePending(order);
+      }
+      const expected = config2.plans[type];
+      if (method === "direct") {
+        if (!order.txHash) {
+          const calldata = encodeFunctionData({
+            abi: ERC20_TRANSFER_ABI,
+            functionName: "transfer",
+            args: [config2.payTo, BigInt(expected.amount)]
+          });
+          message(`\u8BF7\u5728\u94B1\u5305\u786E\u8BA4\u53D1\u9001 ${expected.price} USDC\uFF08Base \u4E3B\u7F51\uFF09\uFF0C\u9700\u6781\u5C11\u91CF Base ETH \u652F\u4ED8\u94FE\u4E0A\u77FF\u5DE5\u8D39\u3002`);
+          const txHash = await provider.request({
+            method: "eth_sendTransaction",
+            params: [{ from: address, to: config2.asset, data: calldata }]
+          });
+          if (typeof txHash !== "string" || !/^0x[a-f0-9]{64}$/i.test(txHash)) {
+            throw new Error("\u94B1\u5305\u672A\u8FD4\u56DE\u6709\u6548\u7684\u4EA4\u6613\u54C8\u5E0C\uFF0C\u8BF7\u68C0\u67E5\u94B1\u5305\u8BB0\u5F55\u540E\u91CD\u8BD5\u3002");
+          }
+          order.method = "direct";
+          order.txHash = txHash;
+          order.wallet = address.toLowerCase();
+          savePending(order);
+        }
+        await submitDirectTransfer(order);
+        return;
       }
       const url2 = `/api/payment/orders/${order.id}/pay`;
       if (!order.signature) {
@@ -123316,7 +123378,6 @@ ${t45.length}`);
           return;
         }
         const required2 = decodePaymentRequiredHeader(response.headers.get("PAYMENT-REQUIRED"));
-        const expected = config2.plans[type];
         const accepted = required2.accepts[0];
         if (required2.accepts.length !== 1 || accepted.amount !== expected.amount || accepted.network !== config2.network || accepted.asset.toLowerCase() !== config2.asset.toLowerCase() || accepted.payTo.toLowerCase() !== config2.payTo.toLowerCase()) throw new Error("\u652F\u4ED8\u8981\u6C42\u4E0E\u5C55\u793A\u5957\u9910\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u505C\u6B62");
         const wallet = createWalletClient({ account: address, chain: base, transport: custom(provider) });
@@ -123328,6 +123389,7 @@ ${t45.length}`);
         }));
         message(`\u8BF7\u5728\u94B1\u5305\u786E\u8BA4 ${expected.price} USDC\uFF08Base \u4E3B\u7F51\uFF09\u7684 x402 \u652F\u4ED8\u6388\u6743\u7B7E\u540D\uFF08\u4E0D\u662F\u666E\u901A\u767B\u5F55\u7B7E\u540D\uFF09\u3002`);
         const payload = await client.createPaymentPayload(required2);
+        order.method = "x402";
         order.signature = encodePaymentSignatureHeader(payload);
         savePending(order);
       }
@@ -123336,10 +123398,31 @@ ${t45.length}`);
       message(friendlyError(error62));
     } finally {
       busy = false;
-      modal.querySelectorAll('[data-mobile], input[name="payment-plan"]').forEach((el) => {
+      controls.forEach((el) => {
         el.disabled = false;
       });
     }
+  }
+  async function submitDirectTransfer(order) {
+    message("\u76F4\u8F6C\u4EA4\u6613\u5DF2\u5E7F\u64AD\uFF0C\u6B63\u5728\u63D0\u4EA4\u670D\u52A1\u7AEF\u6838\u5BF9 Base \u94FE\u4E0A\u5230\u8D26\u8BB0\u5F55\uFF0C\u8BF7\u52FF\u91CD\u590D\u8F6C\u8D26\u3002");
+    const { data } = await api5(`/api/payment/orders/${order.id}/transfer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Order-Key": order.key },
+      body: JSON.stringify({ txHash: order.txHash, wallet: order.wallet })
+    });
+    if (data.hasAccess) {
+      grant(data, order.id);
+      return;
+    }
+    if (data.state === "failed") {
+      clearPending();
+      message(data.error || "\u94FE\u4E0A\u8F6C\u8D26\u6838\u9A8C\u672A\u901A\u8FC7\uFF0C\u8BF7\u6838\u5BF9\u94B1\u5305\u8BB0\u5F55\u540E\u91CD\u65B0\u652F\u4ED8\u3002");
+      return;
+    }
+    message(`\u8BA2\u5355 ${order.id}\uFF1A${data.error || "\u76F4\u8F6C\u4EA4\u6613\u5DF2\u63D0\u4EA4\uFF0C\u7B49\u5F85 Base \u94FE\u4E0A\u786E\u8BA4\uFF0C\u8BF7\u52FF\u91CD\u590D\u8F6C\u8D26\u3002"}`);
+    setTimeout(() => {
+      if (!unlocked && pendingOrder()?.id === order.id) queryOrder();
+    }, 3500);
   }
   async function submitSignedOrder(order) {
     message("\u6B63\u5728\u63D0\u4EA4\u539F\u8BA2\u5355\u7684\u652F\u4ED8\u6388\u6743\uFF0C\u8BF7\u52FF\u91CD\u590D\u7B7E\u540D\u6216\u8F6C\u8D26\u3002");
@@ -123364,23 +123447,37 @@ ${t45.length}`);
   function render() {
     document.body.classList.add("payment-locked");
     const plans = Object.entries(config2.plans);
-    const savedType = pendingOrder()?.type;
+    const saved = pendingOrder();
+    const savedType = saved?.type;
     const selected = Object.hasOwn(config2.plans, savedType) ? savedType : plans[0][0];
+    const initialMethod = saved?.method === "x402" || !saved?.method && config2.defaultMethod === "x402" ? "x402" : "direct";
     modal = document.createElement("section");
     modal.id = "payment-dialog";
     modal.setAttribute("role", "dialog");
     modal.setAttribute("aria-modal", "true");
     modal.setAttribute("aria-labelledby", "payment-title");
     modal.innerHTML = `<div class="payment-card">
-    <div class="payment-brand"><strong>x402</strong><span>Base \u4E3B\u7F51 \xB7 USDC</span></div>
+    <div class="payment-brand"><strong>Base USDC</strong><span>\u76F4\u8F6C \xB7 x402 \u53CC\u6A21\u5F0F</span></div>
     <h2 id="payment-title">\u89E3\u9501\u884C\u60C5\u5206\u6790\u5DE5\u5177</h2>
-    <p class="payment-intro">\u4F7F\u7528 Base \u4E3B\u7F51\u771F\u5B9E USDC \u652F\u4ED8\uFF0C\u94FE\u4E0A\u786E\u8BA4\u5230\u8D26\u540E\u5F00\u59CB\u8BA1\u65F6\uFF0C\u4E0D\u81EA\u52A8\u7EED\u8D39\u3002</p>
+    <p class="payment-intro">\u652F\u6301 Base \u4E3B\u7F51\u771F\u5B9E USDC \u76F4\u8F6C\uFF08\u65E0\u98CE\u63A7\u8BEF\u62A5\uFF09\u6216 x402 \u96F6 Gas \u652F\u4ED8\uFF0C\u5230\u8D26\u540E\u5F00\u59CB\u8BA1\u65F6\uFF0C\u4E0D\u81EA\u52A8\u7EED\u8D39\u3002</p>
     <fieldset class="payment-picker"><legend>\u9009\u62E9\u4F7F\u7528\u65F6\u957F</legend>
       <div class="payment-plans">${plans.map(([type, plan]) => `
         <label class="payment-plan"><input type="radio" name="payment-plan" value="${type}" ${type === selected ? "checked" : ""}>
           <span class="payment-tile"><span class="payment-duration">${plan.label}</span>
           <span class="payment-price"><b>${plan.price}</b> USDC</span></span>
         </label>`).join("")}</div>
+    </fieldset>
+    <fieldset class="payment-picker payment-method-picker"><legend>\u9009\u62E9\u652F\u4ED8\u65B9\u5F0F</legend>
+      <div class="payment-methods">
+        <label class="payment-method"><input type="radio" name="payment-method" value="direct" ${initialMethod === "direct" ? "checked" : ""}>
+          <span class="payment-method-tile"><span class="payment-method-head"><b>USDC \u76F4\u8F6C</b><em class="payment-badge">\u63A8\u8350</em></span>
+          <span class="payment-method-desc">\u65E0\u7EA2\u724C\u8BEF\u62A5 \xB7 \u9700\u6781\u5C11\u91CF Base ETH</span></span>
+        </label>
+        <label class="payment-method"><input type="radio" name="payment-method" value="x402" ${initialMethod === "x402" ? "checked" : ""}>
+          <span class="payment-method-tile"><span class="payment-method-head"><b>x402 \u652F\u4ED8</b><em class="payment-badge">0 Gas</em></span>
+          <span class="payment-method-desc">\u79BB\u7EBF\u6388\u6743\u7B7E\u540D \xB7 \u8282\u70B9\u4EE3\u4ED8 Gas</span></span>
+        </label>
+      </div>
     </fieldset>
     <label class="payment-consent"><input id="payment-consent" type="checkbox"><span>\u6211\u5DF2\u9605\u8BFB\u5E76\u540C\u610F<a href="/disclaimer.html" target="_blank" rel="noopener">\u514D\u8D23\u58F0\u660E\u4E0E\u652F\u4ED8\u8BF4\u660E</a>\u3002\u94FE\u4E0A\u652F\u4ED8\u4E00\u7ECF\u786E\u8BA4\u65E0\u6CD5\u64A4\u56DE\uFF0C\u53EF\u80FD\u65E0\u6CD5\u9000\u6B3E\u3002</span></label>
     <div class="payment-wallets"><button type="button" data-mobile="false">Web3 \u6D4F\u89C8\u5668\u94B1\u5305</button>
@@ -123406,7 +123503,7 @@ ${t45.length}`);
     ));
     modal.querySelectorAll("[data-mobile]").forEach((button) => button.addEventListener("click", () => {
       const choice = modal.querySelector('input[name="payment-plan"]:checked');
-      if (choice) pay2(choice.value, button.dataset.mobile === "true");
+      if (choice) pay2(choice.value, button.dataset.mobile === "true", selectedMethod());
     }));
     document.getElementById("payment-query").onclick = () => {
       if (pendingOrder()) queryOrder();

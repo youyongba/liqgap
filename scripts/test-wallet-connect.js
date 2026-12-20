@@ -5,10 +5,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
+const { encodeFunctionData } = require('viem');
 
 const source = fs.readFileSync(path.join(process.cwd(), 'public/payment-client.js'), 'utf8');
+const abiSource = source.slice(source.indexOf('const ERC20_TRANSFER_ABI ='), source.indexOf('let config;'));
 const connectionSource = source.slice(source.indexOf('async function walletConnect()'), source.indexOf('async function queryOrder()'));
-const paymentSource = source.slice(source.indexOf('async function pay('), source.indexOf('function render()'));
+const paymentSource = source.slice(source.indexOf('function selectedMethod()'), source.indexOf('function render()'));
 const address = '0x1111111111111111111111111111111111111111';
 const session = (chain = 8453) => ({
   expiry: Math.floor(Date.now() / 1000) + 3600,
@@ -33,10 +35,26 @@ function harness(overrides = {}) {
   };
   const messages = [];
   const sandbox = {
-    config: { chainId: 8453, chainHex: '0x2105', chainName: 'Base', projectId: 'test', disclaimerVersion: 'test' },
+    config: {
+      chainId: 8453,
+      chainHex: '0x2105',
+      chainName: 'Base',
+      asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+      payTo: '0x5c8E2fd639AaBa1DdB76504fC33A608528c6f975',
+      plans: {
+        daily: { label: '24 小时', amount: '1000000', price: '1' },
+        weekly: { label: '7 天', amount: '5000000', price: '5' },
+        monthly: { label: '30 天', amount: '15000000', price: '15' }
+      },
+      projectId: 'test',
+      disclaimerVersion: 'test'
+    },
     walletPromise: undefined,
     busy: false,
-    modal: { querySelectorAll: () => [] },
+    unlocked: false,
+    encodeFunctionData,
+    setTimeout: () => 0,
+    modal: { querySelectorAll: () => [], querySelector: () => null },
     EthereumProvider: { async init() { calls.push('init'); return provider; } },
     location: { origin: 'https://example.test' },
     window: { isSecureContext: true, crypto: { subtle: {} }, ethereum: provider },
@@ -44,12 +62,14 @@ function harness(overrides = {}) {
     pendingOrder: () => null,
     savePending: () => {},
     clearPending: () => {},
+    grant: () => {},
+    queryOrder: async () => {},
     message: text => messages.push(text),
     // Stop before any actual order, signature, or payment is created.
     api: async () => { calls.push('order'); throw new Error('test-stop-before-payment'); }
   };
   vm.createContext(sandbox);
-  vm.runInContext(`${connectionSource}\n${paymentSource}`, sandbox);
+  vm.runInContext(`${abiSource}\n${connectionSource}\n${paymentSource}`, sandbox);
   return { sandbox, provider, calls, messages };
 }
 
@@ -216,3 +236,64 @@ for (const [label, response] of [
     ]);
   });
 }
+
+test('direct transfer sends standard 68-byte USDC transfer calldata and submits txHash', async () => {
+  const sent = [];
+  const txHash = '0x' + 'ab'.repeat(32);
+  const { sandbox, calls } = harness({
+    session: session(),
+    async request({ method, params }) {
+      calls.push(method);
+      if (method === 'eth_requestAccounts') return [address];
+      if (method === 'eth_chainId') return '0x2105';
+      if (method === 'eth_sendTransaction') {
+        sent.push(params[0]);
+        return txHash;
+      }
+      throw new Error(`Unexpected request: ${method}`);
+    }
+  });
+  let stored = null;
+  let granted = null;
+  sandbox.pendingOrder = () => stored ? { ...stored } : null;
+  sandbox.savePending = order => { stored = { ...order }; };
+  sandbox.grant = (data, orderId) => { granted = { data, orderId }; };
+  sandbox.api = async (url, options) => {
+    calls.push(`${options?.method || 'GET'} ${url}`);
+    if (url === '/api/payment/orders') return { data: { id: 'dir-1', key: 'dir-key' } };
+    if (url === '/api/payment/orders/dir-1/transfer') {
+      const body = JSON.parse(options.body);
+      assert.equal(body.txHash, txHash);
+      assert.equal(body.wallet, address);
+      return { data: { hasAccess: true, state: 'paid', txHash } };
+    }
+    throw new Error(`Unexpected api: ${url}`);
+  };
+  await sandbox.pay('daily', false, 'direct');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913');
+  assert.equal(sent[0].data.length, 2 + 68 * 2); // 0x + 4-byte selector + 32-byte to + 32-byte amount
+  assert.ok(sent[0].data.startsWith('0xa9059cbb'));
+  assert.equal(stored.txHash, txHash);
+  assert.equal(granted.orderId, 'dir-1');
+});
+
+test('saved direct txHash retries submission without triggering another transfer', async () => {
+  const { sandbox, calls } = harness({ session: session() });
+  const txHash = '0x' + 'cd'.repeat(32);
+  let stored = { id: 'dir-2', key: 'dir-key', type: 'daily', method: 'direct', txHash, wallet: address };
+  sandbox.pendingOrder = () => ({ ...stored });
+  sandbox.api = async (url, options) => {
+    calls.push(`${options?.method || 'GET'} ${url}`);
+    if (url === '/api/payment/orders/dir-2') return { data: { state: 'new', hasAccess: false } };
+    if (url === '/api/payment/orders/dir-2/transfer') {
+      return { data: { state: 'pending', hasAccess: false, txHash } };
+    }
+    throw new Error(`Unexpected api: ${url}`);
+  };
+  await sandbox.pay('daily', false, 'direct');
+  assert.deepEqual(calls, [
+    'GET /api/payment/orders/dir-2',
+    'POST /api/payment/orders/dir-2/transfer'
+  ]);
+});

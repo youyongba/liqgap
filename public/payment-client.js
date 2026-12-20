@@ -1,4 +1,4 @@
-import { createWalletClient, custom } from 'viem';
+import { createWalletClient, custom, encodeFunctionData } from 'viem';
 import { base } from 'viem/chains';
 import { x402Client } from '@x402/core/client';
 import { ExactEvmScheme } from '@x402/evm/exact/client';
@@ -6,6 +6,16 @@ import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from '@x402
 import { EthereumProvider } from '@walletconnect/ethereum-provider';
 
 const PENDING_KEY = 'liq_gap_pending_order_v2';
+const ERC20_TRANSFER_ABI = [{
+  name: 'transfer',
+  type: 'function',
+  stateMutability: 'nonpayable',
+  inputs: [
+    { name: 'to', type: 'address' },
+    { name: 'value', type: 'uint256' }
+  ],
+  outputs: [{ name: '', type: 'bool' }]
+}];
 let config;
 let modal;
 let walletPromise;
@@ -136,7 +146,13 @@ function friendlyError(error) {
   const text = String(error.shortMessage || error.message || '');
   if (error.status) return text || '请求未完成，请稍后重试。';
   if ([4001, 'ACTION_REJECTED'].includes(error.code) || /reject|denied|cancel/i.test(text)) {
-    return '已取消钱包操作，未创建新的支付授权。';
+    return '已取消钱包操作，未创建新的支付授权或转账。';
+  }
+  if (/exceeds balance|transfer amount exceeds/i.test(text)) {
+    return '钱包 Base 主网 USDC 余额不足，请确认余额后重试。';
+  }
+  if (/insufficient funds/i.test(text)) {
+    return '钱包 Base ETH（链上矿工费）或 Base USDC 余额不足，请确认余额后重试。';
   }
   if (/reset|disconnect|expired|pairing|proposal|call connect\(\) before request\(\)/i.test(text)) {
     return '手机钱包连接已中断。请回到此页面，点击“重置钱包连接”后重新连接；已有订单请继续查询，不要重复支付。';
@@ -165,7 +181,9 @@ async function queryOrder() {
             ? '订单已取消，可以重新选择套餐支付。'
             : '该订单权限已到期，可以重新选择套餐支付。');
     } else if (data.state === 'pending') {
-      message(`订单 ${order.id}：${data.error || '支付授权已提交，正在核对链上到账；切回本页面可继续查询。'}`);
+      message(`订单 ${order.id}：${data.error || '支付已提交，正在核对链上到账；切回本页面可继续查询。'}`);
+    } else if (order.txHash && order.wallet) {
+      await submitDirectTransfer(order);
     } else {
       message('订单已保存，点击原套餐支付按钮可继续签名或提交。');
     }
@@ -183,6 +201,11 @@ async function cancelUnsubmittedOrder() {
   if (busy) return;
   const order = pendingOrder();
   if (!order) { message('没有待处理订单。'); return; }
+  if (order.txHash) {
+    message('该订单已发起链上转账，不能取消，正在提交核对到账记录。');
+    try { await submitDirectTransfer(order); } catch (error) { message(friendlyError(error)); }
+    return;
+  }
   try {
     await api(`/api/payment/orders/${order.id}`, { method: 'DELETE', headers: { 'X-Order-Key': order.key } });
     clearPending();
@@ -197,14 +220,20 @@ async function cancelUnsubmittedOrder() {
   }
 }
 
-async function pay(type, mobile) {
+function selectedMethod() {
+  const checked = modal && modal.querySelector('input[name="payment-method"]:checked');
+  return checked && checked.value === 'x402' ? 'x402' : 'direct';
+}
+
+async function pay(type, mobile, method = selectedMethod()) {
   if (busy) return;
   if (!document.getElementById('payment-consent').checked) {
     message('请先阅读并勾选免责声明。');
     return;
   }
   busy = true;
-  modal.querySelectorAll('[data-mobile], input[name="payment-plan"]').forEach(el => { el.disabled = true; });
+  const controls = modal.querySelectorAll('[data-mobile], input[name="payment-plan"], input[name="payment-method"]');
+  controls.forEach(el => { el.disabled = true; });
   try {
     if (!window.isSecureContext || !window.crypto?.subtle) {
       throw new Error('钱包支付需要 HTTPS 安全连接；手机请使用 HTTPS 域名访问，不能使用局域网 HTTP 地址。');
@@ -232,13 +261,18 @@ async function pay(type, mobile) {
         } else if (existing.state !== 'new') {
           await queryOrder();
           return;
+        } else if (order.txHash) {
+          await submitDirectTransfer(order);
+          return;
         } else if (order.signature) {
           await submitSignedOrder(order);
           return;
         }
       }
     }
-    message('正在连接钱包，请在手机钱包中批准连接，并返回此页面完成支付签名。');
+    message(mobile
+      ? '正在连接钱包，请在手机钱包中批准连接，并返回此页面完成支付。'
+      : '正在连接浏览器钱包，请确认切换到 Base 主网。');
     const provider = mobile ? await walletConnect() : window.ethereum;
     if (!provider) throw new Error('未检测到浏览器钱包。手机可使用钱包内置浏览器，或选择手机钱包连接。');
     const accounts = await provider.request({ method: 'eth_requestAccounts' });
@@ -272,15 +306,41 @@ async function pay(type, mobile) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type, disclaimerVersion: config.disclaimerVersion })
       });
-      order = { ...data, type };
+      order = { ...data, type, method };
       savePending(order);
+    } else if (order.method !== method) {
+      order.method = method;
+      savePending(order);
+    }
+    const expected = config.plans[type];
+    if (method === 'direct') {
+      if (!order.txHash) {
+        const calldata = encodeFunctionData({
+          abi: ERC20_TRANSFER_ABI,
+          functionName: 'transfer',
+          args: [config.payTo, BigInt(expected.amount)]
+        });
+        message(`请在钱包确认发送 ${expected.price} USDC（Base 主网），需极少量 Base ETH 支付链上矿工费。`);
+        const txHash = await provider.request({
+          method: 'eth_sendTransaction',
+          params: [{ from: address, to: config.asset, data: calldata }]
+        });
+        if (typeof txHash !== 'string' || !/^0x[a-f0-9]{64}$/i.test(txHash)) {
+          throw new Error('钱包未返回有效的交易哈希，请检查钱包记录后重试。');
+        }
+        order.method = 'direct';
+        order.txHash = txHash;
+        order.wallet = address.toLowerCase();
+        savePending(order); // Persist txHash immediately so network drops never trigger a duplicate transfer.
+      }
+      await submitDirectTransfer(order);
+      return;
     }
     const url = `/api/payment/orders/${order.id}/pay`;
     if (!order.signature) {
       const { response, data } = await api(url, { method: 'POST', headers: { 'X-Order-Key': order.key } });
       if (response.status !== 402) { if (data.hasAccess) grant(data, order.id); else await queryOrder(); return; }
       const required = decodePaymentRequiredHeader(response.headers.get('PAYMENT-REQUIRED'));
-      const expected = config.plans[type];
       const accepted = required.accepts[0];
       if (required.accepts.length !== 1 || accepted.amount !== expected.amount ||
           accepted.network !== config.network || accepted.asset.toLowerCase() !== config.asset.toLowerCase() ||
@@ -293,6 +353,7 @@ async function pay(type, mobile) {
       }));
       message(`请在钱包确认 ${expected.price} USDC（Base 主网）的 x402 支付授权签名（不是普通登录签名）。`);
       const payload = await client.createPaymentPayload(required);
+      order.method = 'x402';
       order.signature = encodePaymentSignatureHeader(payload);
       savePending(order); // Retry the same authorization after network loss, never sign another charge.
     }
@@ -301,8 +362,30 @@ async function pay(type, mobile) {
     message(friendlyError(error));
   } finally {
     busy = false;
-    modal.querySelectorAll('[data-mobile], input[name="payment-plan"]').forEach(el => { el.disabled = false; });
+    controls.forEach(el => { el.disabled = false; });
   }
+}
+
+async function submitDirectTransfer(order) {
+  message('直转交易已广播，正在提交服务端核对 Base 链上到账记录，请勿重复转账。');
+  const { data } = await api(`/api/payment/orders/${order.id}/transfer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Order-Key': order.key },
+    body: JSON.stringify({ txHash: order.txHash, wallet: order.wallet })
+  });
+  if (data.hasAccess) {
+    grant(data, order.id);
+    return;
+  }
+  if (data.state === 'failed') {
+    clearPending();
+    message(data.error || '链上转账核验未通过，请核对钱包记录后重新支付。');
+    return;
+  }
+  message(`订单 ${order.id}：${data.error || '直转交易已提交，等待 Base 链上确认，请勿重复转账。'}`);
+  setTimeout(() => {
+    if (!unlocked && pendingOrder()?.id === order.id) queryOrder();
+  }, 3500);
 }
 
 async function submitSignedOrder(order) {
@@ -330,23 +413,37 @@ async function submitSignedOrder(order) {
 function render() {
   document.body.classList.add('payment-locked');
   const plans = Object.entries(config.plans);
-  const savedType = pendingOrder()?.type;
+  const saved = pendingOrder();
+  const savedType = saved?.type;
   const selected = Object.hasOwn(config.plans, savedType) ? savedType : plans[0][0];
+  const initialMethod = saved?.method === 'x402' || (!saved?.method && config.defaultMethod === 'x402') ? 'x402' : 'direct';
   modal = document.createElement('section');
   modal.id = 'payment-dialog';
   modal.setAttribute('role', 'dialog');
   modal.setAttribute('aria-modal', 'true');
   modal.setAttribute('aria-labelledby', 'payment-title');
   modal.innerHTML = `<div class="payment-card">
-    <div class="payment-brand"><strong>x402</strong><span>Base 主网 · USDC</span></div>
+    <div class="payment-brand"><strong>Base USDC</strong><span>直转 · x402 双模式</span></div>
     <h2 id="payment-title">解锁行情分析工具</h2>
-    <p class="payment-intro">使用 Base 主网真实 USDC 支付，链上确认到账后开始计时，不自动续费。</p>
+    <p class="payment-intro">支持 Base 主网真实 USDC 直转（无风控误报）或 x402 零 Gas 支付，到账后开始计时，不自动续费。</p>
     <fieldset class="payment-picker"><legend>选择使用时长</legend>
       <div class="payment-plans">${plans.map(([type, plan]) => `
         <label class="payment-plan"><input type="radio" name="payment-plan" value="${type}" ${type === selected ? 'checked' : ''}>
           <span class="payment-tile"><span class="payment-duration">${plan.label}</span>
           <span class="payment-price"><b>${plan.price}</b> USDC</span></span>
         </label>`).join('')}</div>
+    </fieldset>
+    <fieldset class="payment-picker payment-method-picker"><legend>选择支付方式</legend>
+      <div class="payment-methods">
+        <label class="payment-method"><input type="radio" name="payment-method" value="direct" ${initialMethod === 'direct' ? 'checked' : ''}>
+          <span class="payment-method-tile"><span class="payment-method-head"><b>USDC 直转</b><em class="payment-badge">推荐</em></span>
+          <span class="payment-method-desc">无红牌误报 · 需极少量 Base ETH</span></span>
+        </label>
+        <label class="payment-method"><input type="radio" name="payment-method" value="x402" ${initialMethod === 'x402' ? 'checked' : ''}>
+          <span class="payment-method-tile"><span class="payment-method-head"><b>x402 支付</b><em class="payment-badge">0 Gas</em></span>
+          <span class="payment-method-desc">离线授权签名 · 节点代付 Gas</span></span>
+        </label>
+      </div>
     </fieldset>
     <label class="payment-consent"><input id="payment-consent" type="checkbox"><span>我已阅读并同意<a href="/disclaimer.html" target="_blank" rel="noopener">免责声明与支付说明</a>。链上支付一经确认无法撤回，可能无法退款。</span></label>
     <div class="payment-wallets"><button type="button" data-mobile="false">Web3 浏览器钱包</button>
@@ -370,7 +467,7 @@ function render() {
     () => recoverAccess(button.dataset.recover === 'mobile')));
   modal.querySelectorAll('[data-mobile]').forEach(button => button.addEventListener('click', () => {
     const choice = modal.querySelector('input[name="payment-plan"]:checked');
-    if (choice) pay(choice.value, button.dataset.mobile === 'true');
+    if (choice) pay(choice.value, button.dataset.mobile === 'true', selectedMethod());
   }));
   document.getElementById('payment-query').onclick = () => {
     if (pendingOrder()) queryOrder(); else checkAccess();

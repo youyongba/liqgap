@@ -20,7 +20,7 @@ const {
   normalizeFacilitatorUrl,
   isLoopbackUrl
 } = require('../routes/payment');
-const { isPaymentReceipt, createSettlementService } = require('../services/payment/settlement');
+const { isPaymentReceipt, isDirectTransferReceipt, createSettlementService } = require('../services/payment/settlement');
 
 async function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'liq-payment-test-'));
@@ -74,7 +74,9 @@ async function main() {
     assert.equal(paymentConfig.chainHex, '0x2105');
     assert.equal(paymentConfig.network, 'eip155:8453');
     assert.equal(paymentConfig.asset, '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913');
-    assert.equal(paymentConfig.payTo, '0x7bE222e209c7Fa3cC38C0F55d12aC3AB2a5D9D66');
+    assert.equal(paymentConfig.payTo, '0x5c8E2fd639AaBa1DdB76504fC33A608528c6f975');
+    assert.deepEqual(paymentConfig.methods, ['direct', 'x402']);
+    assert.equal(paymentConfig.defaultMethod, 'direct');
     assert.equal(paymentConfig.testnet, false);
     assert.equal(normalizeFacilitatorUrl('https://x402facilitator.24os.cn/'), 'https://x402facilitator.24os.cn/facilitator');
     assert.equal(normalizeFacilitatorUrl('http://127.0.0.1:4020/facilitator/'), 'http://127.0.0.1:4020/facilitator');
@@ -362,6 +364,141 @@ async function main() {
     store.db.prepare('UPDATE orders SET expiresAt=? WHERE token=?').run(Date.now() - 1, admin.token);
     assert.equal(store.access(admin.token), undefined);
     console.log('PASS: SQLite重开后授权/撤销保留、授权到期拒绝、SSE撤销立即关闭');
+
+    // Direct Base USDC.transfer compatibility & security verification tests.
+    const directAccount = privateKeyToAccount('0x' + '03'.repeat(32));
+    const directWallet = directAccount.address.toLowerCase();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const makeDirectReceipt = ({
+      status = '0x1',
+      from = directWallet,
+      asset = config.asset,
+      to = config.payTo,
+      amount = config.plans.daily.amount,
+      blockNumber = '0x200'
+    } = {}) => ({
+      status,
+      from,
+      blockNumber,
+      logs: [{
+        address: asset,
+        topics: [
+          keccak256(toHex('Transfer(address,address,uint256)')),
+          topicAddr(from),
+          topicAddr(to)
+        ],
+        data: toHex(BigInt(amount))
+      }]
+    });
+    const fakeDirectOrder = {
+      wallet: directWallet,
+      amount: config.plans.daily.amount,
+      createdAt: Date.now()
+    };
+    assert.equal(isDirectTransferReceipt(makeDirectReceipt(), fakeDirectOrder, nowSec), true);
+    assert.equal(isDirectTransferReceipt(makeDirectReceipt({ status: '0x0' }), fakeDirectOrder, nowSec), false);
+    assert.equal(isDirectTransferReceipt(makeDirectReceipt({ from: account.address }), fakeDirectOrder, nowSec), false);
+    assert.equal(isDirectTransferReceipt(makeDirectReceipt({ to: account.address }), fakeDirectOrder, nowSec), false);
+    assert.equal(isDirectTransferReceipt(makeDirectReceipt({ asset: account.address }), fakeDirectOrder, nowSec), false);
+    assert.equal(isDirectTransferReceipt(makeDirectReceipt({ amount: '999999' }), fakeDirectOrder, nowSec), false);
+    assert.equal(isDirectTransferReceipt(makeDirectReceipt(), fakeDirectOrder, nowSec - 120), false);
+
+    const directReceipts = new Map();
+    const directBlockTs = new Map();
+    const directSettlement = createSettlementService(store, {
+      settle: async () => { throw new Error('Direct transfer must not call x402 facilitator'); },
+      fetchPayment: async (_url, options) => {
+        const { method, params } = JSON.parse(options.body);
+        if (method === 'eth_getTransactionReceipt') {
+          return { ok: true, json: async () => ({ result: directReceipts.get(params[0].toLowerCase()) || null }) };
+        }
+        if (method === 'eth_getBlockByNumber' || method === 'eth_getBlockByHash') {
+          const ts = directBlockTs.get(params[0]) ?? Math.floor(Date.now() / 1000);
+          return { ok: true, json: async () => ({ result: { timestamp: '0x' + ts.toString(16) } }) };
+        }
+        if (method === 'eth_getTransactionByHash') {
+          return { ok: true, json: async () => ({ result: null }) };
+        }
+        return { ok: true, json: async () => ({ result: '0x200' }) };
+      }
+    });
+    const directApp = express();
+    directApp.use(express.json());
+    const directRouter = createPaymentRouter({ store, settlement: directSettlement });
+    directApp.use('/api/payment', directRouter);
+    directApp.use('/api', directRouter.checkAuth);
+    directApp.get('/api/private', (_req, res) => res.json({ success: true }));
+    const directServer = directApp.listen(0, '127.0.0.1');
+    await once(directServer, 'listening');
+    const directBase = `http://127.0.0.1:${directServer.address().port}`;
+    const directReq = async (url, body, headers = {}) => {
+      const response = await fetch(directBase + url, {
+        method: body ? 'POST' : 'GET',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        ...(body ? { body: JSON.stringify(body) } : {})
+      });
+      return { status: response.status, data: await response.json(), headers: response.headers };
+    };
+    try {
+      // 1) Confirmed Base USDC.transfer unlocks immediately and rejects replay on a second order.
+      const dOrder1 = (await directReq('/api/payment/orders', { type: 'daily', disclaimerVersion })).data;
+      const dHeaders1 = { 'X-Order-Key': dOrder1.key };
+      assert.equal((await directReq(`/api/payment/orders/${dOrder1.id}/transfer`,
+        { txHash: '0xbad', wallet: directWallet }, dHeaders1)).status, 400);
+      const tx1 = '0x' + 'aa'.repeat(32);
+      directReceipts.set(tx1, makeDirectReceipt({ blockNumber: '0x201' }));
+      directBlockTs.set('0x201', Math.floor(Date.now() / 1000));
+      const paid1 = await directReq(`/api/payment/orders/${dOrder1.id}/transfer`,
+        { txHash: tx1, wallet: directWallet }, dHeaders1);
+      assert.equal(paid1.status, 200);
+      assert.equal(paid1.data.hasAccess, true);
+      assert.equal(paid1.data.txHash, tx1);
+      assert.equal((await directReq('/api/private', null, { Authorization: `Bearer ${paid1.data.token}` })).status, 200);
+
+      // Replay with the same txHash on a new order must be rejected (409).
+      const dOrderReplay = (await directReq('/api/payment/orders', { type: 'daily', disclaimerVersion })).data;
+      const replayRes = await directReq(`/api/payment/orders/${dOrderReplay.id}/transfer`,
+        { txHash: tx1, wallet: directWallet }, { 'X-Order-Key': dOrderReplay.key });
+      assert.equal(replayRes.status, 409);
+
+      // 2) Pending txHash returns 202 and later unlocks once mined.
+      const dOrder2 = (await directReq('/api/payment/orders', { type: 'weekly', disclaimerVersion })).data;
+      const dHeaders2 = { 'X-Order-Key': dOrder2.key };
+      const tx2 = '0x' + 'bb'.repeat(32);
+      const pend2 = await directReq(`/api/payment/orders/${dOrder2.id}/transfer`,
+        { txHash: tx2, wallet: directWallet }, dHeaders2);
+      assert.equal(pend2.status, 202);
+      assert.equal(pend2.data.state, 'pending');
+      directReceipts.set(tx2, makeDirectReceipt({ amount: config.plans.weekly.amount, blockNumber: '0x202' }));
+      directBlockTs.set('0x202', Math.floor(Date.now() / 1000));
+      await directSettlement.verifyOnce(dOrder2.id);
+      const done2 = await directReq(`/api/payment/orders/${dOrder2.id}`, null, dHeaders2);
+      assert.equal(done2.data.hasAccess, true);
+
+      // 3) Reverted / wrong-amount / historical tx is rejected as failed.
+      const dOrderBad = (await directReq('/api/payment/orders', { type: 'daily', disclaimerVersion })).data;
+      const txOld = '0x' + 'cc'.repeat(32);
+      directReceipts.set(txOld, makeDirectReceipt({ blockNumber: '0x199' }));
+      directBlockTs.set('0x199', Math.floor(Date.now() / 1000) - 300);
+      const badRes = await directReq(`/api/payment/orders/${dOrderBad.id}/transfer`,
+        { txHash: txOld, wallet: directWallet }, { 'X-Order-Key': dOrderBad.key });
+      assert.equal(badRes.data.state, 'failed');
+      assert.equal(badRes.data.hasAccess, false);
+
+      // 4) Direct-transfer paid wallet works seamlessly with SIWE cross-device recovery.
+      const dOrigin = { Origin: directBase };
+      const dCh = await directReq('/api/payment/recovery/challenge', { address: directAccount.address }, dOrigin);
+      assert.equal(dCh.status, 200);
+      const dCookie = dCh.headers.get('set-cookie').split(';')[0];
+      const dSig = await directAccount.signMessage({ message: dCh.data.message });
+      const dRec = await directReq('/api/payment/recovery/verify', { signature: dSig }, { ...dOrigin, Cookie: dCookie });
+      assert.equal(dRec.status, 200);
+      assert.equal(dRec.data.hasAccess, true);
+      console.log('PASS: Base 主网 USDC.transfer 直转核验、防重放、防历史冒领、pending恢复与SIWE跨设备恢复');
+    } finally {
+      directServer.closeAllConnections();
+      await new Promise(resolve => directServer.close(resolve));
+    }
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

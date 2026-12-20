@@ -66,6 +66,10 @@ function createStore(filename = process.env.PAYMENT_DB_PATH || path.join(process
     return db.prepare(`UPDATE orders SET wallet=?,paymentKey=?,payload=?,fromBlock=?,state='pending',error=NULL
       WHERE id=? AND state='new'`).run(wallet, paymentKey, JSON.stringify(payload), String(fromBlock), id).changes;
   }
+  function reserveDirect(id, wallet, paymentKey, payload, fromBlock, txHash) {
+    return db.prepare(`UPDATE orders SET wallet=?,paymentKey=?,payload=?,fromBlock=?,txHash=?,state='pending',error=NULL
+      WHERE id=? AND state='new'`).run(wallet, paymentKey, JSON.stringify(payload), String(fromBlock), txHash.toLowerCase(), id).changes;
+  }
   const complete = db.transaction((id, txHash) => {
     const order = get(id);
     if (!order || order.state !== 'pending' || order.revokedAt) return order;
@@ -95,7 +99,7 @@ function createStore(filename = process.env.PAYMENT_DB_PATH || path.join(process
     return true;
   });
   return {
-    db, get, create, authorize, access, reserve, complete, recoverWallet,
+    db, get, create, authorize, access, reserve, reserveDirect, complete, recoverWallet,
     createWhitelist, setWhitelistExpiry, loginWhitelist, deleteCredential,
     list: () => db.prepare(`SELECT id,type,amount,createdAt,expiresAt,revokedAt,state,wallet,txHash,error,w.username
       FROM orders LEFT JOIN whitelist_accounts w ON w.orderId=orders.id

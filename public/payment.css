@@ -32,7 +32,19 @@ body.payment-locked > :is(main, header), #payment-dialog[hidden] { display: none
 .payment-price b { font: 650 25px/1 system-ui, sans-serif; }
 .payment-plan input:checked + .payment-tile { border-color: var(--pay-accent); background: #19342e; box-shadow: inset 0 0 0 1px var(--pay-accent); }
 .payment-plan input:checked + .payment-tile .payment-duration { color: var(--pay-accent); }
-.payment-card :focus-visible, .payment-plan input:focus-visible + .payment-tile { outline: 2px solid #b7dafd; outline-offset: 3px; }
+.payment-method-picker { margin-top: 14px; }
+.payment-methods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.payment-method { position: relative; cursor: pointer; }
+.payment-method input { position: absolute; width: 1px; height: 1px; padding: 0; margin: 0; clip-path: inset(50%); }
+.payment-method-tile { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--pay-line); border-radius: 12px; background: #19242e; }
+.payment-method-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 13px; }
+.payment-method-head b { font-weight: 600; color: #eef4f9; }
+.payment-badge { font-style: normal; padding: 1px 7px; border-radius: 99px; font-size: 11px; background: #263440; color: #b6c7d6; white-space: nowrap; }
+.payment-method-desc { color: var(--pay-muted); font-size: 12px; line-height: 1.35; }
+.payment-method input:checked + .payment-method-tile { border-color: var(--pay-accent); background: #19342e; box-shadow: inset 0 0 0 1px var(--pay-accent); }
+.payment-method input:checked + .payment-method-tile .payment-method-head b { color: var(--pay-accent); }
+.payment-method input:checked + .payment-method-tile .payment-badge { background: #20453c; color: var(--pay-accent); }
+.payment-card :focus-visible, .payment-plan input:focus-visible + .payment-tile, .payment-method input:focus-visible + .payment-method-tile { outline: 2px solid #b7dafd; outline-offset: 3px; }
 .payment-consent { display: flex; align-items: flex-start; gap: 9px; margin: 18px 0; color: var(--pay-muted); font-size: 13px; }
 .payment-consent input { flex: none; width: 16px; height: 16px; margin: 2px 0; accent-color: #00796b; }
 .payment-card a { color: var(--pay-accent); text-underline-offset: 3px; }
@@ -52,5 +64,6 @@ body.payment-locked > :is(main, header), #payment-dialog[hidden] { display: none
 @media (max-width: 400px) {
   .payment-tile { padding: 10px 8px; }
   .payment-price b { font-size: 22px; }
+  .payment-methods { grid-template-columns: 1fr; }
   .payment-wallets button { padding-inline: 6px; font-size: 13px; }
 }

@@ -219,6 +219,8 @@ function createPaymentRouter({ store = createStore(), verify = (p, r) => control
   }));
   router.get('/config', (_req, res) => res.json({
     plans: config.plans,
+    methods: ['direct', 'x402'],
+    defaultMethod: 'direct',
     network: config.network,
     chainId: config.chainId,
     chainHex: config.chainHex,
@@ -373,6 +375,46 @@ function createPaymentRouter({ store = createStore(), verify = (p, r) => control
     }
     service.start(order.id);
     res.status(202);
+    replyOrder(req, res);
+  }));
+  router.post('/orders/:id/transfer', requireOrder, wrap(async (req, res) => {
+    const order = req.order;
+    if (order.state !== 'new' || order.revokedAt) {
+      if (order.state === 'pending' && !order.revokedAt) service.start(order.id);
+      return replyOrder(req, res);
+    }
+    const txHash = typeof req.body?.txHash === 'string' ? req.body.txHash.trim() : '';
+    const wallet = typeof req.body?.wallet === 'string' ? req.body.wallet.trim() : '';
+    if (!/^0x[a-f0-9]{64}$/i.test(txHash) || !/^0x[a-f0-9]{40}$/i.test(wallet)) {
+      return res.status(400).json({ error: '无效的链上交易哈希或付款钱包地址' });
+    }
+    const normalizedTx = txHash.toLowerCase();
+    const normalizedWallet = wallet.toLowerCase();
+    const paymentKey = `direct:${config.network}:${normalizedTx}`;
+    const payload = {
+      method: 'direct',
+      network: config.network,
+      asset: config.asset,
+      payTo: config.payTo,
+      from: normalizedWallet,
+      amount: order.amount,
+      txHash: normalizedTx,
+      submittedAt: Date.now()
+    };
+    try {
+      if (!store.reserveDirect(order.id, normalizedWallet, paymentKey, payload, 'direct', normalizedTx)) {
+        return res.status(409).json({ error: '订单状态已变化，请查询订单' });
+      }
+    } catch (err) {
+      if (err.code && err.code.startsWith('SQLITE_CONSTRAINT')) {
+        return res.status(409).json({ error: '这笔链上转账已用于另一订单，请查询或恢复原订单' });
+      }
+      throw err;
+    }
+    if (typeof service.verifyOnce === 'function') await service.verifyOnce(order.id);
+    else service.start(order.id);
+    const updated = store.get(order.id);
+    res.status(updated && updated.state === 'pending' ? 202 : 200);
     replyOrder(req, res);
   }));
   // Retire unsafe legacy endpoints: a client-supplied transaction hash is not proof of ownership.

@@ -3,9 +3,11 @@
 ## 当前配置
 
 - 网络：Base 主网（8453），真实 USDC（`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`，EIP-712 `name: "USD Coin"`、`version: "2"`）。
-- 收款地址：`0x7bE222e209c7Fa3cC38C0F55d12aC3AB2a5D9D66`（Base 主网 Safe 1/1 合约钱包，可通过 `PAYMENT_PAY_TO` 覆盖，且需在自托管 Facilitator 白名单内）。
+- 收款地址：`0x5c8E2fd639AaBa1DdB76504fC33A608528c6f975`（可通过 `PAYMENT_PAY_TO` 覆盖，且需在自托管 Facilitator 白名单内）。
 - 套餐：`daily` = 1 USDC / 24 小时；`weekly` = 5 USDC / 7 天；`monthly` = 15 USDC / 30 天。
-- 采用 x402 `exact` / EIP-3009：浏览器端钱包签名 → 后端适配自托管 `@x402-sovereign/core`（x402 v1）验证与结算 → RPC 核对成功回执、USDC Transfer 和 AuthorizationUsed → SQLite 签发权限。
+- 支持双模式兼容：
+  1. **Base 主网 `USDC.transfer` 直转（默认推荐）**：钱包直接发起标准 ERC-20 `transfer(payTo, amount)`（无 Blockaid `permit_farming` 误报，需极少量 Base ETH 矿工费）→ 提交 `POST /api/payment/orders/:id/transfer` → 后端通过 Base RPC 核对回执状态、付款地址、USDC `Transfer` 日志精确金额、区块时间窗口（防历史交易冒领）及 `txHash` 唯一性（防重放）→ SQLite 签发权限。
+  2. **x402 `exact` / EIP-3009（零 Gas）**：浏览器端钱包签名 → 后端适配自托管 `@x402-sovereign/core`（x402 v1）验证与结算 → RPC 核对成功回执、USDC Transfer 和 AuthorizationUsed → SQLite 签发权限。
 - 本模块不保证任意智能合约钱包都支持 EIP-3009；需钱包与 facilitator 同时支持。不能因为钱包连接成功就跳过结算验证。
 
 ## 文件
@@ -38,6 +40,7 @@
 | `POST /api/payment/orders` | `{type, disclaimerVersion}`（版本见 `/config`） | `{id,key}`，key 是私密订单凭证 |
 | `POST /api/payment/orders/:id/pay` | `X-Order-Key`；首次无签名 | HTTP 402 + `PAYMENT-REQUIRED` |
 | 同上 | 再次附 `PAYMENT-SIGNATURE` | 验签、保存同一授权并异步结算；202 仅表示处理中，不代表已付款 |
+| `POST /api/payment/orders/:id/transfer` | `X-Order-Key`；JSON `{txHash, wallet}` | Base 主网 USDC 直转提交与链上回执核验；未确认时返回 202，确认到账后直接解锁 |
 | `GET /api/payment/orders/:id` | `X-Order-Key` | 状态；到账后返回 token、到期时间并设置 HttpOnly Cookie |
 | `DELETE /api/payment/orders/:id` | `X-Order-Key` | 仅允许取消尚未提交结算的订单 |
 | `GET /api/payment/status` | Cookie 或 `Authorization: Bearer ...` | `{hasAccess,type,expiresAt}` |

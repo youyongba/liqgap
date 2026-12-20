@@ -18,8 +18,29 @@ function isPaymentReceipt(receipt, order) {
   return used && transfer;
 }
 
+function isDirectPayload(payload) {
+  return Boolean(payload && payload.method === 'direct');
+}
+
+function isDirectTransferReceipt(receipt, order, blockTimestamp) {
+  if (!receipt || receipt.status !== '0x1') return false;
+  if (!order || !order.wallet) return false;
+  if (!receipt.from || receipt.from.toLowerCase() !== order.wallet.toLowerCase()) return false;
+  const logs = (receipt.logs || []).filter(log => log && log.address && log.address.toLowerCase() === config.asset.toLowerCase());
+  const transfer = logs.some(log => Array.isArray(log.topics) && log.topics[0] === TRANSFER &&
+    log.topics[1] === topicAddress(order.wallet) && log.topics[2] === topicAddress(config.payTo) &&
+    BigInt(log.data) === BigInt(order.amount));
+  if (!transfer) return false;
+  if (blockTimestamp !== undefined && blockTimestamp !== null) {
+    const ts = Number(blockTimestamp);
+    if (!Number.isFinite(ts) || ts < Math.floor(order.createdAt / 1000) - 30) return false;
+  }
+  return true;
+}
+
 const LOG_BLOCK_CHUNK = 180n;
 const MAX_LOG_CHUNKS = 20;
+const DIRECT_MISSING_TIMEOUT_MS = 15 * 60 * 1000;
 
 function createSettlementService(store, { settle, fetchPayment }) {
   const running = new Set();
@@ -100,11 +121,57 @@ function createSettlementService(store, { settle, fetchPayment }) {
     store.complete(order.id, txHash);
     return true;
   }
+  async function readReceiptBlockTimestamp(receipt) {
+    let block = null;
+    if (receipt.blockNumber) {
+      block = await rpc('eth_getBlockByNumber', [receipt.blockNumber, false]);
+    }
+    if ((!block || !block.timestamp) && receipt.blockHash) {
+      block = await rpc('eth_getBlockByHash', [receipt.blockHash, false]);
+    }
+    if (!block || !block.timestamp) {
+      throw new Error('Unable to read receipt block timestamp');
+    }
+    return Number(BigInt(block.timestamp));
+  }
+  async function runDirect(id, order, payload) {
+    if (!order.txHash) {
+      store.fail(id, '缺少链上交易哈希，请重新发起支付');
+      return;
+    }
+    const receipt = await rpc('eth_getTransactionReceipt', [order.txHash]);
+    if (!receipt) {
+      const submittedAt = Number(payload.submittedAt) || order.createdAt;
+      if (Date.now() - submittedAt > DIRECT_MISSING_TIMEOUT_MS) {
+        const tx = await rpc('eth_getTransactionByHash', [order.txHash]);
+        if (!tx) {
+          store.fail(id, '长时间未在 Base 链上检测到该笔转账交易，请核对钱包记录后重新支付');
+          return;
+        }
+      }
+      store.pending(id, order.txHash, '直转交易已提交，等待 Base 链上确认，请勿重复转账');
+      return;
+    }
+    if (receipt.status !== '0x1') {
+      store.fail(id, '链上 USDC 转账执行失败（交易已回滚），未扣款，可以重新支付');
+      return;
+    }
+    const blockTimestamp = await readReceiptBlockTimestamp(receipt);
+    if (!isDirectTransferReceipt(receipt, order, blockTimestamp)) {
+      store.fail(id, '链上转账与当前订单不匹配（请核对网络、USDC 金额、收款地址与下单时间）');
+      return;
+    }
+    store.complete(order.id, order.txHash);
+  }
   async function run(id) {
     let order = store.get(id);
     try {
       if (!order || order.state !== 'pending' || order.revokedAt) return;
       const payload = JSON.parse(order.payload);
+      if (isDirectPayload(payload)) {
+        await runDirect(id, order, payload);
+        return;
+      }
       const auth = payload.payload.authorization;
       const authUsed = order.txHash ? undefined : await readAuthorizationUsed(order, auth);
       if (await reconcile(order, authUsed)) return;
@@ -149,14 +216,24 @@ function createSettlementService(store, { settle, fetchPayment }) {
   }
   return {
     blockNumber: () => rpc('eth_blockNumber'),
+    async verifyOnce(id) {
+      const order = store.get(id);
+      if (!order || order.state !== 'pending' || order.revokedAt || running.has(id)) return;
+      running.add(id);
+      await run(id);
+    },
     start(id) {
       const order = store.get(id);
-      if (!order || order.state !== 'pending' || order.revokedAt || running.has(id) ||
-          Date.now() - (lastAttempt.get(id) || 0) < 10000) return;
+      if (!order || order.state !== 'pending' || order.revokedAt || running.has(id)) return;
+      let cooldown = 10000;
+      try {
+        if (isDirectPayload(JSON.parse(order.payload))) cooldown = 3000;
+      } catch (_) { /* ignore */ }
+      if (Date.now() - (lastAttempt.get(id) || 0) < cooldown) return;
       running.add(id);
       void run(id);
     }
   };
 }
 
-module.exports = { createSettlementService, isPaymentReceipt };
+module.exports = { createSettlementService, isPaymentReceipt, isDirectTransferReceipt };
